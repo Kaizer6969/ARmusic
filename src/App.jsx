@@ -1,0 +1,672 @@
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useCamera } from './hooks/useCamera';
+import { useHandTracking } from './hooks/useHandTracking';
+import { useAudio } from './hooks/useAudio';
+
+import ARView from './components/ARView';
+import Toolbar from './components/Toolbar';
+import ChordSelector from './components/ChordSelector';
+import ChordDiagram from './components/ChordDiagram';
+import TransportControls from './components/TransportControls';
+import InstructionCard from './components/InstructionCard';
+import FeedbackBadge from './components/FeedbackBadge';
+import QuickActions from './components/QuickActions';
+import SettingsPanel from './components/SettingsPanel';
+import TelemetryPanel from './components/TelemetryPanel';
+import EffectsPanel from './components/EffectsPanel';
+import TuningPanel from './components/TuningPanel';
+import StrumZoneCalibrator from './components/StrumZoneCalibrator';
+import PlayingGuideModal from './components/PlayingGuideModal';
+import LandingPage from './components/LandingPage';
+
+import chords, { getChordById } from './data/chords';
+import lessons from './data/lessons';
+import { INSTRUMENTS, getInstrument } from './services/instrumentConfig';
+import dataLayer from './services/dataLayer';
+import { DEFAULT_STRUM_ZONE } from './services/handTracking';
+import { getColorBlindPalette, getNextColorBlindMode } from './services/colorBlindConfig';
+
+import { Guitar, Sparkles, Volume2, Hand, Zap } from 'lucide-react';
+
+export default function App() {
+  // ── Persistent Settings & Initial State ─────────────────────────────────────
+  const initialSettings = useRef(dataLayer.getSettings()).current;
+  const initialCalibration = useRef(dataLayer.getCalibration()).current;
+  const initialProgress = useRef(dataLayer.getProgress()).current;
+
+  // ── Core State ──────────────────────────────────────────────────────────────
+  const [viewMode, setViewMode] = useState('landing'); // 'landing' | 'simulator'
+  const [activeTab, setActiveTab] = useState(null);
+  const [activeChordId, setActiveChordId] = useState('G');
+  const [currentLessonIndex, setCurrentLessonIndex] = useState(0);
+
+  // Drill transport state
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentBeat, setCurrentBeat] = useState(0);
+  const [bpm, setBpm] = useState(80);
+
+  // Instrument, Calibration & Accessibility
+  const [instrumentId, setInstrumentId] = useState(initialSettings?.instrument || 'acoustic');
+  const [strumZone, setStrumZone] = useState(initialCalibration?.zone || DEFAULT_STRUM_ZONE);
+  const [sensitivity, setSensitivity] = useState(initialSettings?.strumSensitivity || 1.0);
+  const [colorBlindMode, setColorBlindMode] = useState(initialSettings?.colorBlindMode || 'standard');
+  const [theme, setTheme] = useState(initialSettings?.theme || 'dark');
+
+  // Apply Light/Dark Theme & Color-Blind Accessibility CSS custom properties globally
+  useEffect(() => {
+    const resolvedTheme = theme === 'light' ? 'light' : 'dark';
+    const palette = getColorBlindPalette(colorBlindMode, resolvedTheme);
+    const root = document.documentElement;
+    root.dataset.theme = resolvedTheme;
+    root.classList.toggle('dark', resolvedTheme === 'dark');
+    root.dataset.cbMode = palette.id;
+    root.style.setProperty('--color-accent-rgb', palette.accentRgb);
+    root.style.setProperty('--color-accent-dark-rgb', palette.accentDarkRgb);
+    root.style.setProperty('--color-on-accent', palette.onPrimaryTextHex);
+  }, [colorBlindMode, theme]);
+
+  const handleThemeChange = useCallback((nextTheme) => {
+    const resolved = nextTheme === 'light' ? 'light' : 'dark';
+    setTheme(resolved);
+    dataLayer.saveSettings({ theme: resolved });
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next = prev === 'light' ? 'dark' : 'light';
+      dataLayer.saveSettings({ theme: next });
+      return next;
+    });
+  }, []);
+
+  const handleColorBlindModeChange = useCallback((nextMode) => {
+    setColorBlindMode(nextMode);
+    dataLayer.saveSettings({ colorBlindMode: nextMode });
+  }, []);
+
+  const handleCycleColorBlindMode = useCallback(() => {
+    setColorBlindMode((prev) => {
+      const next = getNextColorBlindMode(prev);
+      dataLayer.saveSettings({ colorBlindMode: next });
+      return next;
+    });
+  }, []);
+
+  // Overlay Panels
+  const [showSettings, setShowSettings] = useState(false);
+  const [showTelemetry, setShowTelemetry] = useState(false);
+  const [showEffects, setShowEffects] = useState(false);
+  const [showTuning, setShowTuning] = useState(false);
+  const [showCalibrator, setShowCalibrator] = useState(false);
+  const [debugMode, setDebugMode] = useState(false);
+  const [showWelcome, setShowWelcome] = useState(true);
+  const [showGuide, setShowGuide] = useState(false);
+  const [autoChordEnabled, setAutoChordEnabled] = useState(true);
+  const [anchorMode, setAnchorMode] = useState('fixed'); // 'fixed' (locked guitar) | 'dynamic' (follows hands)
+
+  // Feedback & Telemetry
+  const [lastStrumFeedback, setLastStrumFeedback] = useState(null);
+  const [streak, setStreak] = useState(0);
+  const [stringPositions, setStringPositions] = useState([]);
+  const [telemetryStats, setTelemetryStats] = useState({
+    totalStrums: initialProgress?.totalStrums || 0,
+    correctStrums: initialProgress?.totalStrums || 0,
+    bestStreak: 0,
+    currentStreak: 0,
+    avgVelocity: 0.8,
+    sessionDuration: '00:00',
+  });
+
+  // Timers
+  const sessionStartTimeRef = useRef(Date.now());
+  const drillTimerRef = useRef(null);
+
+  // Active Objects
+  const activeChord = getChordById(activeChordId) || chords[0];
+  const activeLesson = lessons[currentLessonIndex] || lessons[0];
+  const currentInstrument = getInstrument(instrumentId);
+
+  // ── Custom Hooks ────────────────────────────────────────────────────────────
+  const {
+    videoRef,
+    canvasRef,
+    stream,
+    isLoading: cameraLoading,
+    error: cameraError,
+    isCameraOn,
+    startStream,
+    stopStream,
+    restart: restartCamera,
+    toggleCamera,
+    availableCameras,
+    activeCameraId,
+    switchCamera,
+  } = useCamera({ autoStart: false });
+
+  const {
+    isReady: isAudioReady,
+    initAudio,
+    setInstrument,
+    volume,
+    setVolume,
+    playString,
+    playStrum,
+    setEffect,
+    toggleEffect,
+    effects,
+    tuning,
+    setTuning,
+    loadTuningPreset,
+  } = useAudio();
+
+  // ── Direct Strum Trigger (Mouse, Touch, Spacebar, Button) ───────────────────
+  const handleDirectStrum = useCallback(
+    (direction = 'down', velocity = 0.85, chordIdOverride = null) => {
+      const targetChord = chordIdOverride ? getChordById(chordIdOverride) || activeChord : activeChord;
+      if (!targetChord || !targetChord.strings) return;
+      const activeNotes = targetChord.strings.map((s) => (s.fret !== -1 ? s.note : null));
+      playStrum(activeNotes, direction, velocity, 22);
+
+      setLastStrumFeedback({
+        stringIndex: 0,
+        direction,
+        velocity,
+        isChordStrum: true,
+        timestamp: performance.now(),
+      });
+
+      setStreak((prev) => {
+        const next = prev + 1;
+        setTelemetryStats((stats) => ({
+          ...stats,
+          totalStrums: stats.totalStrums + 1,
+          correctStrums: stats.correctStrums + 1,
+          currentStreak: next,
+          bestStreak: Math.max(stats.bestStreak, next),
+          avgVelocity: stats.avgVelocity * 0.9 + velocity * 0.1,
+        }));
+        return next;
+      });
+    },
+    [activeChord, playStrum]
+  );
+
+  // ── Hand Tracking Strum Handler ─────────────────────────────────────────────
+  const handleHandStrum = useCallback(
+    (strumEvent) => {
+      const { stringIndex, direction, velocity, isChordStrum, timestamp } = strumEvent;
+
+      if (!activeChord || !activeChord.strings) return;
+
+      if (isChordStrum) {
+        // Natural air-sweep chord strum
+        const activeNotes = activeChord.strings.map((s) => (s.fret !== -1 ? s.note : null));
+        playStrum(activeNotes, direction, velocity, 22);
+      } else {
+        // Single string trigger
+        const stringObj = activeChord.strings[stringIndex];
+        if (stringObj && stringObj.fret !== -1 && stringObj.note) {
+          playString(stringIndex, stringObj.note, velocity);
+        } else {
+          const activeNotes = activeChord.strings.map((s) => (s.fret !== -1 ? s.note : null));
+          playStrum(activeNotes, direction, velocity, 22);
+        }
+      }
+
+      setLastStrumFeedback({
+        stringIndex: stringIndex || 0,
+        direction,
+        velocity,
+        isChordStrum: !!isChordStrum,
+        timestamp,
+      });
+
+      setStreak((prev) => {
+        const next = prev + 1;
+        setTelemetryStats((stats) => ({
+          ...stats,
+          totalStrums: stats.totalStrums + 1,
+          correctStrums: stats.correctStrums + 1,
+          currentStreak: next,
+          bestStreak: Math.max(stats.bestStreak, next),
+          avgVelocity: stats.avgVelocity * 0.9 + velocity * 0.1,
+        }));
+        return next;
+      });
+    },
+    [activeChord, playString, playStrum]
+  );
+
+  // Hand tracking hook (Google MediaPipe HandLandmarker, active inside AR Simulator)
+  const {
+    handData,
+    trackingStatus,
+    trackingError,
+    delegate: trackingDelegate,
+    setSensitivity: updateSensitivity,
+    calibrate,
+    retryTracking,
+  } = useHandTracking(
+    videoRef,
+    {
+      enabled: isCameraOn && viewMode === 'simulator',
+      onStrum: handleHandStrum,
+      stringPositions,
+      strumZone,
+      sensitivity,
+      debugMode,
+    }
+  );
+
+  // ── Select Chord (Silent - Left hand fretting is strictly silent) ────────────
+  const handleSelectChord = useCallback(
+    (id) => {
+      setActiveChordId(id);
+    },
+    []
+  );
+
+  // ── Session Duration Clock ──────────────────────────────────────────────────
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const elapsedSec = Math.floor((Date.now() - sessionStartTimeRef.current) / 1000);
+      const mins = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
+      const secs = String(elapsedSec % 60).padStart(2, '0');
+      setTelemetryStats((s) => ({ ...s, sessionDuration: `${mins}:${secs}` }));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  // ── Drill Metronome Loop ────────────────────────────────────────────────────
+  useEffect(() => {
+    if (!isPlaying) {
+      if (drillTimerRef.current) clearInterval(drillTimerRef.current);
+      return;
+    }
+
+    const intervalMs = (60 / bpm) * 1000;
+    drillTimerRef.current = setInterval(() => {
+      setCurrentBeat((prev) => {
+        const nextBeat = (prev + 1) % 16;
+        if (nextBeat % 4 === 0 && activeLesson?.sequence) {
+          const seqIndex = Math.floor(nextBeat / 4) % activeLesson.sequence.length;
+          const targetChordId = activeLesson.sequence[seqIndex]?.chordId;
+          if (targetChordId) {
+            handleSelectChord(targetChordId);
+          }
+        }
+        return nextBeat;
+      });
+    }, intervalMs);
+
+    return () => {
+      if (drillTimerRef.current) clearInterval(drillTimerRef.current);
+    };
+  }, [isPlaying, bpm, activeLesson, handleSelectChord]);
+
+  // ── Auto-Chord Detection from Left Fretting Hand ────────────────────────────
+  const lastFretRef = useRef(null);
+  const fretDebounceTimerRef = useRef(null);
+
+  useEffect(() => {
+    if (!autoChordEnabled) return;
+    const hoveredFret = handData?.frettingHand?.hoveredFret;
+    if (!hoveredFret || hoveredFret === lastFretRef.current) return;
+
+    clearTimeout(fretDebounceTimerRef.current);
+    fretDebounceTimerRef.current = setTimeout(() => {
+      lastFretRef.current = hoveredFret;
+      const fretChordMap = {
+        1: 'C',
+        2: 'D',
+        3: 'G',
+        4: 'Em',
+        5: 'Am',
+      };
+      const targetChord = fretChordMap[hoveredFret];
+      if (targetChord && targetChord !== activeChordId) {
+        handleSelectChord(targetChord);
+      }
+    }, 300);
+
+    return () => clearTimeout(fretDebounceTimerRef.current);
+  }, [handData?.frettingHand?.hoveredFret, autoChordEnabled, activeChordId, handleSelectChord]);
+
+  // ── Instrument Switching ────────────────────────────────────────────────────
+  const handleInstrumentChange = useCallback(
+    (newInstId) => {
+      setInstrumentId(newInstId);
+      setInstrument(newInstId);
+      dataLayer.saveSettings({ instrument: newInstId });
+    },
+    [setInstrument]
+  );
+
+  // ── Tab Handler ─────────────────────────────────────────────────────────────
+  const handleTabChange = useCallback((tab) => {
+    setActiveTab(tab);
+    setShowEffects(tab === 'effects');
+    setShowTuning(tab === 'tuning');
+    setShowSettings(tab === 'settings');
+    setShowCalibrator(tab === 'strum');
+  }, []);
+
+  // ── Welcome Screen Dismiss & Audio Unlock ───────────────────────────────────
+  const handleStartApp = async () => {
+    await initAudio();
+    setShowWelcome(false);
+    if (!isCameraOn && !stream) {
+      startStream(activeCameraId);
+    }
+  };
+
+  // ── Keyboard Shortcuts (Super Responsive) ───────────────────────────────────
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        handleDirectStrum('down', 0.9);
+      } else if (e.code === 'Enter' || e.code === 'ArrowDown') {
+        e.preventDefault();
+        handleDirectStrum('down', 0.9);
+      } else if (e.code === 'ArrowUp') {
+        e.preventDefault();
+        handleDirectStrum('up', 0.85);
+      } else if (e.code === 'ArrowRight') {
+        const idx = chords.findIndex((c) => c.id === activeChordId);
+        const nextIdx = (idx + 1) % chords.length;
+        handleSelectChord(chords[nextIdx].id);
+      } else if (e.code === 'ArrowLeft') {
+        const idx = chords.findIndex((c) => c.id === activeChordId);
+        const prevIdx = (idx - 1 + chords.length) % chords.length;
+        handleSelectChord(chords[prevIdx].id);
+      } else if (e.key === 'p' || e.key === 'P') {
+        setIsPlaying((prev) => !prev);
+      } else if (e.key === 'd' || e.key === 'D') {
+        setDebugMode((prev) => !prev);
+      } else if (e.key === 'Escape') {
+        setShowSettings(false);
+        setShowTelemetry(false);
+        setShowEffects(false);
+        setShowTuning(false);
+        setShowCalibrator(false);
+        setActiveTab(null);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeChordId, handleDirectStrum, handleSelectChord]);
+
+  const handleLaunchSimulator = useCallback(async () => {
+    await initAudio();
+    setShowWelcome(false);
+    setViewMode('simulator');
+    startStream(activeCameraId);
+  }, [initAudio, startStream, activeCameraId]);
+
+  const handleReturnHome = useCallback(() => {
+    setIsPlaying(false);
+    stopStream();
+    setViewMode('landing');
+  }, [stopStream]);
+
+  // ── 0. Render Webpage / Landing Page ───────────────────────────────────────
+  if (viewMode === 'landing') {
+    return (
+      <LandingPage
+        onLaunchSimulator={handleLaunchSimulator}
+        onDirectStrum={(dir, vel, chordId) => {
+          initAudio();
+          handleDirectStrum(dir, vel, chordId);
+        }}
+        chords={chords}
+        activeChordId={activeChordId}
+        onSelectChord={handleSelectChord}
+        activeInstrument={instrumentId}
+        theme={theme}
+        onThemeToggle={handleToggleTheme}
+        colorBlindMode={colorBlindMode}
+        onColorBlindCycle={handleCycleColorBlindMode}
+      />
+    );
+  }
+
+  return (
+    <div
+      className={`relative w-screen h-screen overflow-hidden font-sans select-none transition-colors duration-300 ${
+        theme === 'light' ? 'bg-slate-100 text-slate-900' : 'bg-black text-white'
+      }`}
+    >
+      {/* 1. Full-screen AR Camera & Canvas Layer (Interactive Click/Drag to Strum) */}
+      <div className="absolute inset-0 z-0">
+        <ARView
+          videoRef={videoRef}
+          canvasRef={canvasRef}
+          stream={stream}
+          isCameraOn={isCameraOn}
+          cameraLoading={cameraLoading}
+          cameraError={cameraError}
+          onRetryCamera={restartCamera}
+          trackingStatus={trackingStatus}
+          trackingError={trackingError}
+          trackingDelegate={trackingDelegate}
+          onRetryTracking={retryTracking}
+          handData={handData}
+          activeChord={activeChord}
+          instrument={currentInstrument}
+          strumZone={strumZone}
+          debugMode={debugMode}
+          colorBlindMode={colorBlindMode}
+          theme={theme}
+          anchorMode={anchorMode}
+          lastStrumFeedback={lastStrumFeedback}
+          onStringPositionsCalculated={setStringPositions}
+          onDirectStrum={handleDirectStrum}
+        />
+      </div>
+
+      {/* 2. Top Bar: ChordSelector (center) & QuickActions (right) */}
+      <header className="absolute top-3 inset-x-4 flex items-start justify-between z-30 pointer-events-none">
+        <div className="flex-1 max-w-xl pointer-events-auto mx-auto">
+          <ChordSelector
+            chords={chords}
+            activeChordId={activeChordId}
+            onChordSelect={handleSelectChord}
+            lessonTitle={activeLesson.title}
+          />
+        </div>
+
+        <div className="pointer-events-auto ml-2">
+          <QuickActions
+            isCameraOn={isCameraOn}
+            onCameraToggle={toggleCamera}
+            onCalibrate={() => setShowCalibrator(true)}
+            debugMode={debugMode}
+            onDebugToggle={() => setDebugMode((prev) => !prev)}
+            telemetryVisible={showTelemetry}
+            onTelemetryToggle={() => setShowTelemetry((prev) => !prev)}
+            autoChordEnabled={autoChordEnabled}
+            onAutoChordToggle={() => setAutoChordEnabled((prev) => !prev)}
+            anchorMode={anchorMode}
+            onAnchorModeToggle={() => setAnchorMode((prev) => (prev === 'dynamic' ? 'fixed' : 'dynamic'))}
+            theme={theme}
+            onThemeToggle={handleToggleTheme}
+            colorBlindMode={colorBlindMode}
+            onColorBlindCycle={handleCycleColorBlindMode}
+            onGuideClick={() => setShowGuide(true)}
+            onHomeClick={handleReturnHome}
+            onSettingsClick={() => setShowSettings(true)}
+          />
+        </div>
+      </header>
+
+      {/* 3. Left Floating Vertical Toolbar */}
+      <div className="absolute left-4 top-1/2 -translate-y-1/2 z-30">
+        <Toolbar activeTab={activeTab} onTabChange={handleTabChange} />
+      </div>
+
+      {/* 4. Bottom Row: Contextual Instruction, Transport Controls, Feedback & Chord Diagram */}
+      <footer className="absolute bottom-3 inset-x-4 flex items-end justify-between z-30 pointer-events-none">
+        {/* Bottom Left: Instruction Card */}
+        <div className="pointer-events-auto">
+          <InstructionCard
+            chord={activeChord}
+            instruction={activeLesson?.sequence?.[Math.floor(currentBeat / 4)]?.instruction}
+            type="tip"
+          />
+        </div>
+
+        {/* Bottom Center: Transport Drill Controls with prominent Strum Button */}
+        <div className="pointer-events-auto">
+          <TransportControls
+            isPlaying={isPlaying}
+            onPlay={() => setIsPlaying(true)}
+            onPause={() => setIsPlaying(false)}
+            onPrevious={() => {
+              const idx = chords.findIndex((c) => c.id === activeChordId);
+              handleSelectChord(chords[(idx - 1 + chords.length) % chords.length].id);
+            }}
+            onNext={() => {
+              const idx = chords.findIndex((c) => c.id === activeChordId);
+              handleSelectChord(chords[(idx + 1) % chords.length].id);
+            }}
+            onReset={() => setCurrentBeat(0)}
+            onStrum={handleDirectStrum}
+            currentBeat={currentBeat}
+            bpm={bpm}
+            onBpmChange={setBpm}
+          />
+        </div>
+
+        {/* Bottom Right: Real-time Feedback & SVG Chord Diagram */}
+        <div className="pointer-events-auto flex flex-col items-end gap-2">
+          <FeedbackBadge
+            lastStrum={lastStrumFeedback}
+            targetChord={activeChord}
+            isCorrect={true}
+            streak={streak}
+            colorBlindMode={colorBlindMode}
+            theme={theme}
+          />
+          <ChordDiagram chord={activeChord} size="sm" colorBlindMode={colorBlindMode} theme={theme} />
+        </div>
+      </footer>
+
+      {/* 5. Modals & Drawers */}
+      <SettingsPanel
+        isOpen={showSettings}
+        onClose={() => {
+          setShowSettings(false);
+          setActiveTab(null);
+        }}
+        settings={{ instrument: instrumentId, volume, strumSensitivity: sensitivity, colorBlindMode, theme }}
+        onSettingsChange={(newSettings) => {
+          if (newSettings.instrument) handleInstrumentChange(newSettings.instrument);
+          if (newSettings.volume !== undefined) setVolume(newSettings.volume);
+          if (newSettings.strumSensitivity !== undefined) {
+            setSensitivity(newSettings.strumSensitivity);
+            updateSensitivity(newSettings.strumSensitivity);
+          }
+          if (newSettings.theme) {
+            handleThemeChange(newSettings.theme);
+          }
+          if (newSettings.colorBlindMode) {
+            handleColorBlindModeChange(newSettings.colorBlindMode);
+          }
+          if (!newSettings.theme && !newSettings.colorBlindMode) {
+            dataLayer.saveSettings(newSettings);
+          }
+        }}
+        availableCameras={availableCameras}
+        currentCameraId={activeCameraId}
+        onCameraChange={switchCamera}
+      />
+
+      <TelemetryPanel
+        isOpen={showTelemetry}
+        onClose={() => setShowTelemetry(false)}
+        stats={telemetryStats}
+      />
+
+      <EffectsPanel
+        isOpen={showEffects}
+        onClose={() => {
+          setShowEffects(false);
+          setActiveTab(null);
+        }}
+        effects={effects}
+        onEffectChange={setEffect}
+        onEffectToggle={toggleEffect}
+      />
+
+      <TuningPanel
+        isOpen={showTuning}
+        onClose={() => {
+          setShowTuning(false);
+          setActiveTab(null);
+        }}
+        tuning={tuning}
+        onTuningChange={setTuning}
+        onPresetSelect={loadTuningPreset}
+        instrument={currentInstrument}
+      />
+
+      <StrumZoneCalibrator
+        isOpen={showCalibrator}
+        onClose={() => {
+          setShowCalibrator(false);
+          setActiveTab(null);
+        }}
+        zone={strumZone}
+        onZoneChange={(newZone) => {
+          setStrumZone(newZone);
+          dataLayer.saveCalibration({ zone: newZone });
+        }}
+      />
+
+      <PlayingGuideModal
+        isOpen={showGuide}
+        onClose={() => setShowGuide(false)}
+      />
+
+      {/* 6. First-Launch Splash / Audio Context Unlock Screen */}
+      {showWelcome && (
+        <div
+          onClick={handleStartApp}
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-900/45 dark:bg-black/85 backdrop-blur-md cursor-pointer animate-fade-in"
+        >
+          <div className="glass-panel p-8 max-w-md mx-4 text-center border border-white/15 shadow-2xl space-y-5">
+            <div className="w-16 h-16 mx-auto rounded-full bg-crimson/20 border border-crimson/40 flex items-center justify-center text-crimson shadow-lg shadow-crimson/30">
+              <Guitar className="w-8 h-8" />
+            </div>
+
+            <div>
+              <h1 className="text-3xl font-black tracking-tight text-white mb-1 flex items-center justify-center gap-2">
+                ARmonize
+                <Sparkles className="w-5 h-5 text-crimson animate-pulse" />
+              </h1>
+              <p className="text-xs text-zinc-400 font-mono tracking-wider uppercase">
+                Augmented Reality Guitar Simulator
+              </p>
+            </div>
+
+            <p className="text-xs text-zinc-300 leading-relaxed">
+              Play real guitar chords in Augmented Reality! Strum with natural hand gestures in the highlighted strum box, or tap / swipe the strings directly.
+            </p>
+
+            <div className="pt-2">
+              <button className="px-6 py-3 rounded-full bg-crimson hover:bg-crimson/90 text-on-accent font-bold text-sm tracking-wide shadow-lg shadow-crimson/50 animate-pulse">
+                Tap to Start AR Experience
+              </button>
+            </div>
+
+            <p className="text-[11px] text-zinc-500">
+              Tip: You can also press <span className="text-white font-mono bg-white/10 px-1 rounded">Space</span> to strum anytime!
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

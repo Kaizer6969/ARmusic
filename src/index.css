@@ -1,0 +1,234 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ── Accessibility & Dynamic Light/Dark + Color-Blind Theme Tokens ── */
+:root {
+  --color-accent-rgb: 220 20 60;
+  --color-accent-dark-rgb: 139 0 0;
+  --color-on-accent: #ffffff;
+}
+
+/* Ensure WCAG AAA contrast when High-Contrast Monochrome is paired with Dark vs Light mode */
+[data-cb-mode="high-contrast"] .bg-crimson,
+[data-cb-mode="high-contrast"] .from-crimson {
+  color: #000000 !important;
+}
+
+[data-theme="light"][data-cb-mode="high-contrast"] .bg-crimson,
+[data-theme="light"][data-cb-mode="high-contrast"] .from-crimson {
+  color: #ffffff !important;
+}
+
+/* Keyboard accessibility focus indicator */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+a:focus-visible {
+  outline: 2px solid rgb(var(--color-accent-rgb));
+  outline-offset: 2px;
+}
+
+/* ── Body ── */
+body {
+  overflow-x: hidden;
+  width: 100%;
+  min-height: 100vh;
+  background: #000;
+  color: #ffffff;
+  margin: 0;
+  padding: 0;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+[data-theme="light"] body {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+/* ── Custom Scrollbar (thin, theme-aware) ── */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 9999px;
+}
+
+[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.2);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.35);
+}
+
+[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.38);
+}
+
+/* ── Glass Panel (Dark & Light Studio Variants) ── */
+@layer components {
+  .glass-panel {
+    @apply backdrop-blur-md border rounded-xl;
+    background-color: rgba(0, 0, 0, 0.6);
+    border-color: rgba(255, 255, 255, 0.1);
+  }
+}
+
+[data-theme="light"] .glass-panel {
+  background-color: rgba(255, 255, 255, 0.88);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+}
+
+/* Adaptive typography & nested card surfaces inside Light Glass Panels */
+[data-theme="light"] .glass-panel .text-white:not(.bg-crimson):not([class*="from-crimson"]) {
+  color: #0f172a;
+}
+[data-theme="light"] .glass-panel .bg-crimson .text-white,
+[data-theme="light"] .glass-panel .bg-crimson,
+[data-theme="light"] .glass-panel [class*="from-crimson"] {
+  color: var(--color-on-accent, #ffffff);
+}
+[data-theme="light"] .glass-panel [class*="bg-crimson/"] {
+  color: #0f172a;
+}
+[data-theme="light"] .glass-panel .text-zinc-200,
+[data-theme="light"] .glass-panel .text-zinc-300 {
+  color: #1e293b;
+}
+[data-theme="light"] .glass-panel .text-zinc-400,
+[data-theme="light"] .glass-panel .text-zinc-500 {
+  color: #475569;
+}
+[data-theme="light"] .glass-panel .bg-white\/5,
+[data-theme="light"] .glass-panel .bg-black\/40,
+[data-theme="light"] .glass-panel .bg-black\/50 {
+  background-color: rgba(15, 23, 42, 0.05);
+}
+[data-theme="light"] .glass-panel .bg-white\/10,
+[data-theme="light"] .glass-panel .bg-white\/15,
+[data-theme="light"] .glass-panel .bg-zinc-900\/90,
+[data-theme="light"] .glass-panel .bg-zinc-800 {
+  background-color: rgba(15, 23, 42, 0.08);
+}
+[data-theme="light"] .glass-panel .bg-black\/60 {
+  background-color: #f8fafc;
+}
+[data-theme="light"] .glass-panel .border-white\/5,
+[data-theme="light"] .glass-panel .border-white\/10,
+[data-theme="light"] .glass-panel .border-white\/15,
+[data-theme="light"] .glass-panel .border-white\/20 {
+  border-color: rgba(15, 23, 42, 0.14);
+}
+[data-theme="light"] .glass-panel .hover\:bg-white\/10:hover,
+[data-theme="light"] .glass-panel .hover\:bg-white\/15:hover,
+[data-theme="light"] .glass-panel .hover\:bg-white\/20:hover {
+  background-color: rgba(15, 23, 42, 0.12);
+}
+[data-theme="light"] .glass-panel .hover\:text-white:hover {
+  color: #0f172a;
+}
+[data-theme="light"] .glass-panel .text-cyan-300,
+[data-theme="light"] .glass-panel .text-cyan-400 {
+  color: #0369a1;
+}
+[data-theme="light"] .glass-panel .text-purple-300,
+[data-theme="light"] .glass-panel .text-purple-400 {
+  color: #6d28d9;
+}
+[data-theme="light"] .glass-panel .text-emerald-300,
+[data-theme="light"] .glass-panel .text-emerald-400 {
+  color: #047857;
+}
+[data-theme="light"] .glass-panel .text-amber-300,
+[data-theme="light"] .glass-panel .text-amber-400 {
+  color: #b45309;
+}
+[data-theme="light"] .glass-panel .text-blue-400 {
+  color: #1d4ed8;
+}
+
+/* ── Glow Pulse (guitar string glow) ── */
+@keyframes glow-pulse {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 2px rgb(var(--color-accent-rgb) / 0.4));
+  }
+  50% {
+    filter: drop-shadow(0 0 8px rgb(var(--color-accent-rgb) / 0.9));
+  }
+}
+
+.glow-pulse {
+  animation: glow-pulse 2s ease-in-out infinite;
+}
+
+/* ── Strum Flash (visual feedback on strum) ── */
+@keyframes strum-flash {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.5);
+  }
+}
+
+.strum-flash {
+  animation: strum-flash 0.3s ease-out forwards;
+}
+
+/* ── AR Overlay Utilities ── */
+@layer utilities {
+  .ar-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    pointer-events: none;
+  }
+
+  .ar-overlay-interactive {
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    pointer-events: auto;
+  }
+
+  .ar-camera-feed {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  /* Selfie mirror shared by the AR <video> and <canvas>. Both must use the exact same
+     transform + object-fit so MediaPipe landmarks drawn on the canvas align 1:1 with the feed. */
+  .ar-mirror {
+    transform: scaleX(-1);
+    transform-origin: center;
+  }
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.2s ease-out forwards;
+}

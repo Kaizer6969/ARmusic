@@ -1,0 +1,14 @@
+{
+  "appId": "com.armonize.app",
+  "appName": "ARmonize",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "ScreenOrientation": {
+      "orientation": "landscape"
+    }
+  }
+}
