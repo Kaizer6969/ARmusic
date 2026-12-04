@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { DEFAULT_STRUM_ZONE, HAND_CONNECTIONS, toRawZone } from '../services/handTracking';
 import { getColorBlindPalette } from '../services/colorBlindConfig';
+import { getChordById } from '../data/chords';
 
 export function ARView({
   videoRef,
@@ -66,13 +67,13 @@ export function ARView({
   const poseRef = useRef({
     soundholeX: 0,
     soundholeY: 0,
-    angle: -0.17, // Natural -10° UP-RIGHT neck tilt in mirrored selfie view (body left, neck right)
+    angle: 0.17, // Natural +10° UP-LEFT neck tilt (Neck LEFT, Body/Soundhole RIGHT)
     scale: 1.0,
     initialized: false,
     lastTrackedTime: 0,
     heldX: 0,
     heldY: 0,
-    heldAngle: -0.17,
+    heldAngle: 0.17,
     heldScale: 1.0,
   });
 
@@ -127,25 +128,57 @@ export function ARView({
     };
   }, [videoRef, canvasRef, stream]);
 
-  // Vibration triggers
+  // Vibration triggers (damped standing-wave physics + directional stagger + muted "chk" shudder)
   useEffect(() => {
     if (lastStrumFeedback) {
-      const { stringIndex = 0, velocity = 0.8, direction = 'down', isChordStrum = false } = lastStrumFeedback;
+      const {
+        stringIndex = 0,
+        velocity = 0.8,
+        direction = 'down',
+        isChordStrum = false,
+        isMuted = false,
+        playedChordId = null,
+      } = lastStrumFeedback;
       const stringCount = instrument?.stringCount || 6;
+      const clampedVel = Math.max(0.25, Math.min(1, velocity));
+      const staggerMs = 25 - clampedVel * 10; // 15ms–25ms matching AudioEngine
+      const chordRef = playedChordId ? getChordById(playedChordId) : activeChord;
+      const baseTime = performance.now();
 
-      if (isChordStrum) {
+      if (isMuted) {
+        // Tight percussive damped string shudder ("chk")
         for (let i = 0; i < stringCount; i++) {
+          const orderIdx = direction === 'up' ? stringCount - 1 - i : i;
           vibratingStringsRef.current.set(i, {
-            startTime: performance.now() + i * 16,
-            intensity: Math.min(1.2, Math.max(0.4, velocity)),
-            freq: 18 + i * 6,
+            startTime: baseTime + orderIdx * 7,
+            intensity: clampedVel * 0.45,
+            freq: 34 + i * 5,
+            duration: 0.12,
+            decayRate: 24,
           });
+        }
+      } else if (isChordStrum) {
+        let step = 0;
+        for (let n = 0; n < stringCount; n++) {
+          const idx = direction === 'up' ? stringCount - 1 - n : n;
+          const strState = chordRef?.strings?.[idx];
+          if (strState && strState.fret === -1) continue; // Muted strings in chord stay still
+          vibratingStringsRef.current.set(idx, {
+            startTime: baseTime + step * staggerMs,
+            intensity: Math.min(1.25, Math.max(0.42, clampedVel)),
+            freq: 16 + idx * 5.5,
+            duration: 0.68,
+            decayRate: 5.2,
+          });
+          step++;
         }
       } else {
         vibratingStringsRef.current.set(stringIndex, {
-          startTime: performance.now(),
-          intensity: Math.min(1.2, Math.max(0.4, velocity)),
-          freq: 20 + stringIndex * 8,
+          startTime: baseTime,
+          intensity: Math.min(1.25, Math.max(0.42, clampedVel)),
+          freq: 18 + stringIndex * 6,
+          duration: 0.65,
+          decayRate: 5.4,
         });
       }
 
@@ -159,14 +192,19 @@ export function ARView({
           x: pose.soundholeX,
           y: pose.soundholeY,
           radius: 15,
-          maxRadius: 110,
-          alpha: 1,
-          color: direction === 'down' ? activePalette.primaryHex : activePalette.perfectHex,
+          maxRadius: isMuted ? 68 : 110,
+          alpha: isMuted ? 0.75 : 1,
+          color: isMuted
+            ? activePalette.muteHex
+            : direction === 'down'
+              ? activePalette.primaryHex
+              : activePalette.perfectHex,
           direction,
+          isMuted,
         });
       }
     }
-  }, [lastStrumFeedback, instrument]);
+  }, [lastStrumFeedback, instrument, activeChord]);
 
   // Main Canvas Render Loop
   useEffect(() => {
@@ -235,14 +273,13 @@ export function ARView({
       const isLightBackdrop = curTheme === 'light' && !curHasCameraStream;
       const stringCount = curInstrument?.stringCount || 6;
 
-      // ── Guitar Pose (Mirrored Selfie Orientation: Body on LEFT, Neck extending UP-RIGHT) ──
-      // Neck extends along +X and Canvas +Y is DOWN, so a NEGATIVE angle tilts the neck UP-RIGHT.
+      // ── Guitar Pose (Neck on LEFT angled UP-LEFT, Body & Soundhole on RIGHT) ──
+      // Neck extends along -X and Canvas +Y is DOWN, so a POSITIVE angle tilts the neck UP-LEFT.
       const pose = poseRef.current;
-      const defaultSoundholeX = visX + visW * 0.34;
+      const defaultSoundholeX = visX + visW * 0.63;
       const defaultSoundholeY = visY + visH * 0.62;
-      const defaultAngle = -0.17; // -10° natural UP-RIGHT neck angle matching mirrored selfie holding posture
-      // Clean holographic acoustic proportions (~750w × 236h local units)
-      const defaultScale = Math.min((visW * 0.62) / 750, (visH * 0.42) / 236);
+      const defaultAngle = 0.17; // +10° natural UP-LEFT neck angle
+      const defaultScale = Math.min((visW * 0.60) / 750, (visH * 0.40) / 236);
 
       if (!pose.initialized) {
         pose.soundholeX = defaultSoundholeX;
@@ -268,23 +305,23 @@ export function ARView({
       if (curAnchorMode === 'dynamic' && leftHand && rightHand) {
         const fLm = leftHand.screenLandmarks;
         const sLm = rightHand.screenLandmarks;
-        // Fretting hand (RIGHT side of screen): finger-wrap centerline along knuckles/middle PIP
+        // Fretting hand (LEFT side of screen)
         const fMcpX = ((fLm[5]?.x ?? fLm[0].x) + (fLm[13]?.x ?? fLm[0].x)) * 0.5;
         const fMcpY = ((fLm[5]?.y ?? fLm[0].y) + (fLm[13]?.y ?? fLm[0].y)) * 0.5;
         const fx = (fMcpX * 0.68 + (fLm[10]?.x ?? fMcpX) * 0.32) * width;
         const fy = (fMcpY * 0.68 + (fLm[10]?.y ?? fMcpY) * 0.32) * height;
 
-        // Strumming hand (LEFT side of screen): palm center blended slightly toward wrist
+        // Strumming hand (RIGHT side of screen)
         const sx = ((sLm[9]?.x ?? sLm[0].x) * 0.72 + sLm[0].x * 0.28) * width;
         const sy = ((sLm[9]?.y ?? sLm[0].y) * 0.72 + sLm[0].y * 0.28) * height;
 
-        // Plausible selfie posture: Strumming hand is to the LEFT of Fretting hand (sx < fx)
-        if (sx < fx && fx - sx > visW * 0.14) {
+        // Plausible posture: Fretting hand is to the LEFT of Strumming hand (fx < sx)
+        if (fx < sx && sx - fx > visW * 0.14) {
           targetX = sx;
           targetY = sy;
-          const rawAngle = Math.atan2(fy - sy, fx - sx);
-          targetAngle = Math.max(-0.48, Math.min(0.14, rawAngle));
-          const handDist = Math.hypot(fx - sx, fy - sy);
+          const rawAngle = Math.atan2(sy - fy, sx - fx);
+          targetAngle = Math.max(-0.14, Math.min(0.48, rawAngle));
+          const handDist = Math.hypot(sx - fx, sy - fy);
           targetScale = Math.max(defaultScale * 0.82, Math.min(defaultScale * 1.18, handDist / 260));
           hasActiveAnchor = true;
         }
@@ -398,14 +435,41 @@ export function ARView({
       // 3. Sculpted Rosewood Bridge, Bone Saddle & 6 Bridge Pins
       drawRealisticBridge(ctx, stringCount, palette);
 
-      // 4. Rosewood Fretboard, Nickel Frets, Inlays & Chord Markers
-      drawRealisticFretboard(ctx, stringCount, curActiveChord, leftHand, palette, isLightBackdrop);
+      // Resolve live chord displayed on the AR fretboard:
+      // When fretting hand is raised, illuminate its live finger-sign chord (or muted state);
+      // otherwise preview the selected target chord.
+      const detectedSign = curHandData?.detectedChord;
+      const hasFrettingHand = Boolean(leftHand);
+      const liveDetectedChordObj = detectedSign?.id ? getChordById(detectedSign.id) : null;
+      const displayChord = hasFrettingHand ? liveDetectedChordObj : curActiveChord;
+      const isChordIlluminated = Boolean(hasFrettingHand && liveDetectedChordObj);
+      const isTargetMatch = Boolean(
+        isChordIlluminated && curActiveChord && liveDetectedChordObj.id === curActiveChord.id
+      );
 
-      // 5. Mahogany Headstock with 3-on-a-side Chrome Tuners
+      // 4. Rosewood/Holographic Fretboard, Frets, Live Chord Banner & Illuminated Markers
+      drawRealisticFretboard(
+        ctx,
+        stringCount,
+        displayChord,
+        leftHand,
+        palette,
+        isLightBackdrop,
+        now,
+        {
+          hasFrettingHand,
+          detectedSign,
+          isChordIlluminated,
+          isTargetMatch,
+          targetChord: curActiveChord,
+        }
+      );
+
+      // 5. Headstock with 3-on-a-side Tuners
       drawHeadstock(ctx, palette);
 
-      // 6. Six Phosphor-Bronze & Steel Strings with Contact Shadows & Vibration
-      drawRealisticStrings(ctx, stringCount, curActiveChord, now, palette);
+      // 6. Six Strings with Damped Standing-Wave Sine Vibration
+      drawRealisticStrings(ctx, stringCount, displayChord, now, palette, isChordIlluminated);
 
       ctx.restore();
 
@@ -656,102 +720,117 @@ export function ARView({
     }
 
     // ── Guitar Component Renderers (Local Coordinates: Soundhole at 0, 0) ──
-    // Mirrored Selfie Orientation: Lower Bout extends LEFT (-X), Neck & Headstock extend RIGHT (+X)
+    // Standard Playing Orientation: Neck & Headstock extend LEFT (-X), Lower Bout extends RIGHT (+X)
 
-    // Helper: Holographic Cyan glow in Standard mode; accessible palette glow in Color-Blind modes
+    // Helper: Calm, eye-friendly warm acoustic palette in Standard mode (no harsh neon glare);
+    // preserves accessible color-blind palettes in the other 6 modes.
     function getHoloAccent(palette) {
       if (palette.id === 'standard') {
         return {
-          glow: '#38E8FF',
-          core: '#E8FCFF',
-          soft: 'rgba(56, 232, 255, 0.35)',
-          bodyFillA: 'rgba(8, 16, 26, 0.44)',
-          bodyFillB: 'rgba(5, 11, 20, 0.62)',
-          neckFill: 'rgba(8, 18, 30, 0.56)',
-          stringBase: '#C8F4FF',
+          glow: '#C9A978',                 // Soft warm maple / champagne gold (zero eye strain)
+          core: '#EDE0C8',                 // Gentle warm cream binding
+          soft: 'rgba(201, 169, 120, 0.25)',
+          bodyFillA: 'rgba(46, 28, 18, 0.54)', // Soft translucent warm espresso wood
+          bodyFillB: 'rgba(24, 15, 10, 0.70)',
+          neckFill: 'rgba(30, 20, 14, 0.76)',  // Calm matte rosewood
+          stringBase: '#D6B98C',           // Soft bronze-cream strings
+          markerFill: '#D98A4E',           // Warm soft terracotta-amber dot
+          openColor: '#6EE7B7',            // Soft sage mint
         };
       }
       return {
         glow: palette.guitarRimHex,
         core: palette.id === 'high-contrast' ? '#FFFFFF' : palette.secondaryHex,
         soft: palette.guitarGlowRgba,
-        bodyFillA: 'rgba(10, 14, 24, 0.48)',
-        bodyFillB: 'rgba(6, 9, 16, 0.66)',
-        neckFill: 'rgba(10, 14, 24, 0.60)',
+        bodyFillA: 'rgba(18, 22, 32, 0.52)',
+        bodyFillB: 'rgba(10, 14, 22, 0.68)',
+        neckFill: 'rgba(16, 20, 30, 0.72)',
         stringBase: palette.secondaryHex,
+        markerFill: palette.primaryHex,
+        openColor: palette.openHex,
       };
     }
 
-    // 1. Sleek Translucent Holographic Acoustic Guitar Body (Glowing Cyan Outline, Body LEFT → Neck RIGHT)
+    // 1. Calm Semi-Transparent Acoustic Dreadnought Body (Neck joins LEFT at -124, Lower Bout RIGHT to +228)
     function drawRealisticGuitarBody(ctx, palette) {
       ctx.save();
       const holo = getHoloAccent(palette);
 
       const traceBodyPath = () => {
         ctx.beginPath();
-        // Neck heel joins upper bout on the RIGHT (+124)
-        ctx.moveTo(124, -24);
-        // Top edge: Upper bout (+X) → Waist → Lower bout (-X) → Tail (-226)
-        ctx.bezierCurveTo(124, -84, 84, -104, 28, -94);
-        ctx.bezierCurveTo(-6, -88, -22, -68, -50, -72);
-        ctx.bezierCurveTo(-96, -80, -128, -124, -178, -118);
-        ctx.bezierCurveTo(-216, -112, -228, -62, -228, 0);
-        // Bottom edge: Tail (-228) → Lower bout → Waist → Upper bout (+124)
-        ctx.bezierCurveTo(-228, 62, -216, 112, -178, 118);
-        ctx.bezierCurveTo(-128, 124, -96, 80, -50, 72);
-        ctx.bezierCurveTo(-22, 68, -6, 88, 28, 94);
-        ctx.bezierCurveTo(84, 104, 124, 84, 124, 24);
+        // Neck heel joins upper bout on the LEFT (-124)
+        ctx.moveTo(-124, -24);
+        // Top edge: Upper bout (-X) → Waist → Lower bout (+X) → Tail (+228)
+        ctx.bezierCurveTo(-124, -84, -84, -104, -28, -94);
+        ctx.bezierCurveTo(6, -88, 22, -68, 50, -72);
+        ctx.bezierCurveTo(96, -80, 128, -124, 178, -118);
+        ctx.bezierCurveTo(216, -112, 228, -62, 228, 0);
+        // Bottom edge: Tail (+228) → Lower bout → Waist → Upper bout (-124)
+        ctx.bezierCurveTo(228, 62, 216, 112, 178, 118);
+        ctx.bezierCurveTo(128, 124, 96, 80, 50, 72);
+        ctx.bezierCurveTo(22, 68, 6, 88, -28, 94);
+        ctx.bezierCurveTo(-84, 104, -124, 84, -124, 24);
         ctx.closePath();
       };
 
-      // Semi-transparent dark glass interior so user's shirt & arm subtly show through like real AR
+      // Semi-transparent warm acoustic body so real hands/clothing remain naturally blended
       traceBodyPath();
-      const glassGrad = ctx.createRadialGradient(-30, -8, 20, -40, 0, 220);
+      const glassGrad = ctx.createRadialGradient(30, -8, 20, 40, 0, 220);
       glassGrad.addColorStop(0, holo.bodyFillA);
       glassGrad.addColorStop(1, holo.bodyFillB);
       ctx.fillStyle = glassGrad;
       ctx.fill();
 
-      // Subtle glossy highlight along upper rim
+      // Gentle satin wood sheen (no harsh glare)
       ctx.save();
       ctx.clip();
-      const sheen = ctx.createLinearGradient(110, -115, -190, 115);
-      sheen.addColorStop(0, 'rgba(200, 248, 255, 0.12)');
-      sheen.addColorStop(0.35, 'rgba(56, 232, 255, 0.03)');
-      sheen.addColorStop(1, 'rgba(0, 0, 0, 0.15)');
+      const sheen = ctx.createLinearGradient(-110, -115, 190, 115);
+      sheen.addColorStop(0, 'rgba(255, 244, 224, 0.09)');
+      sheen.addColorStop(0.4, 'rgba(255, 240, 215, 0.02)');
+      sheen.addColorStop(1, 'rgba(0, 0, 0, 0.18)');
       ctx.fillStyle = sheen;
-      ctx.fillRect(-240, -135, 380, 270);
+      ctx.fillRect(-140, -135, 380, 270);
       ctx.restore();
 
-      // Outer glowing holographic neon rim
+      // Soft warm binding outline (low blur so it's easy on the eyes)
       traceBodyPath();
-      ctx.shadowBlur = 22;
-      ctx.shadowColor = holo.glow;
+      ctx.shadowBlur = 5;
+      ctx.shadowColor = holo.soft;
       ctx.strokeStyle = holo.glow;
-      ctx.lineWidth = palette.useShapeCues ? 3.8 : 3.2;
+      ctx.lineWidth = palette.useShapeCues ? 3.2 : 2.2;
       ctx.stroke();
 
-      // Crisp ice-white/cyan inner outline core
-      ctx.shadowBlur = 6;
-      ctx.shadowColor = holo.glow;
+      ctx.shadowBlur = 0;
       ctx.strokeStyle = holo.core;
-      ctx.lineWidth = 1.5;
+      ctx.globalAlpha = 0.65;
+      ctx.lineWidth = 1.0;
       ctx.stroke();
+      ctx.globalAlpha = 1;
 
       ctx.restore();
     }
 
-    // 2. Sleek Holographic Fretboard (Neck extending RIGHT from +52 to Nut at +435)
-    function drawRealisticFretboard(ctx, stringCount, chord, leftHand, palette, isLightBackdrop = false) {
+    // 2. Calm Acoustic Fretboard (Neck extending LEFT from -52 to Nut at -435)
+    function drawRealisticFretboard(
+      ctx,
+      stringCount,
+      chord,
+      leftHand,
+      palette,
+      isLightBackdrop = false,
+      now = 0,
+      liveState = {}
+    ) {
       ctx.save();
       const holo = getHoloAccent(palette);
-      const neckJointX = 52;
-      const nutX = 435;
+      const neckJointX = -52;
+      const nutX = -435;
       const neckWidthAtJoint = 46;
       const neckWidthAtNut = 36;
       const totalActiveFrets = 5;
+      const { hasFrettingHand = false, detectedSign = null, isChordIlluminated = false, isTargetMatch = false } = liveState;
 
-      // Translucent dark-glass fretboard surface
+      // Matte rosewood fretboard surface
       ctx.beginPath();
       ctx.moveTo(neckJointX, -neckWidthAtJoint / 2);
       ctx.lineTo(nutX, -neckWidthAtNut / 2);
@@ -762,120 +841,127 @@ export function ARView({
       ctx.fillStyle = holo.neckFill;
       ctx.fill();
 
-      // Glowing top & bottom fretboard rails
-      ctx.shadowBlur = 10;
-      ctx.shadowColor = holo.glow;
+      // Subtle fretboard binding rails
       ctx.strokeStyle = holo.glow;
-      ctx.lineWidth = 1.8;
+      ctx.globalAlpha = 0.72;
+      ctx.lineWidth = 1.4;
       ctx.stroke();
+      ctx.globalAlpha = 1;
 
-      ctx.shadowBlur = 0;
-      ctx.strokeStyle = holo.core;
-      ctx.lineWidth = 0.9;
-      ctx.stroke();
-
-      // Fret wires: Fret 1 starts near the Nut (+435) and progresses inward toward the Soundhole (+52)
+      // Fret wires: Fret 1 starts near the Nut (-435) and progresses RIGHT toward the Soundhole (-52)
       const fretXPositions = [nutX];
       const neckLength = Math.abs(nutX - neckJointX);
       const activeSpan = neckLength * 0.64;
 
       for (let f = 1; f <= totalActiveFrets; f++) {
         const ratio = (1 - Math.pow(0.92, f)) / (1 - Math.pow(0.92, totalActiveFrets));
-        const fx = nutX - activeSpan * ratio;
+        const fx = nutX + activeSpan * ratio;
         fretXPositions.push(fx);
 
-        const t = (nutX - fx) / neckLength;
+        const t = (fx - nutX) / neckLength;
         const currentWidth = neckWidthAtNut + (neckWidthAtJoint - neckWidthAtNut) * t;
         const isHovered = leftHand?.hoveredFret === f;
 
-        ctx.strokeStyle = isHovered ? holo.core : holo.glow;
-        ctx.globalAlpha = isHovered ? 1 : 0.72;
-        ctx.lineWidth = isHovered ? 2.6 : 1.5;
-        ctx.shadowBlur = isHovered ? 12 : 4;
-        ctx.shadowColor = holo.glow;
-
+        ctx.strokeStyle = isHovered ? holo.core : 'rgba(218, 210, 198, 0.55)';
+        ctx.lineWidth = isHovered ? 2.2 : 1.3;
         ctx.beginPath();
         ctx.moveTo(fx, -currentWidth / 2 + 1);
         ctx.lineTo(fx, currentWidth / 2 - 1);
         ctx.stroke();
 
-        ctx.globalAlpha = 1;
-        ctx.shadowBlur = 0;
         ctx.font = isHovered ? 'bold 10px Inter, sans-serif' : '9px Inter, sans-serif';
         ctx.fillStyle = isHovered
           ? (isLightBackdrop ? '#0f172a' : holo.core)
-          : (isLightBackdrop ? 'rgba(15, 23, 42, 0.72)' : 'rgba(200, 245, 255, 0.62)');
+          : (isLightBackdrop ? 'rgba(15, 23, 42, 0.68)' : 'rgba(226, 220, 210, 0.58)');
         ctx.textAlign = 'center';
         ctx.fillText(`Fret ${f}`, (fretXPositions[f - 1] + fx) / 2, currentWidth / 2 + 13);
       }
 
       // Upper acoustic fret wires (6..12) running cleanly into the soundhole edge
       const upperStart = fretXPositions[totalActiveFrets];
-      const upperSpan = upperStart - neckJointX - 4;
+      const upperSpan = neckJointX - upperStart - 4;
       const upperFrets = 7;
       for (let uf = 1; uf <= upperFrets; uf++) {
         const r = (1 - Math.pow(0.89, uf)) / (1 - Math.pow(0.89, upperFrets));
-        const fx = upperStart - upperSpan * r;
-        const t = (nutX - fx) / neckLength;
+        const fx = upperStart + upperSpan * r;
+        const t = (fx - nutX) / neckLength;
         const currentWidth = neckWidthAtNut + (neckWidthAtJoint - neckWidthAtNut) * t;
 
-        ctx.strokeStyle = holo.glow;
-        ctx.globalAlpha = 0.52;
-        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = 'rgba(218, 210, 198, 0.35)';
+        ctx.lineWidth = 1.1;
         ctx.beginPath();
         ctx.moveTo(fx, -currentWidth / 2 + 1);
         ctx.lineTo(fx, currentWidth / 2 - 1);
         ctx.stroke();
       }
-      ctx.globalAlpha = 1;
 
-      // Glowing Nut bar at +435
+      // Warm ivory nut bar at -435
       ctx.fillStyle = holo.core;
-      ctx.shadowBlur = 8;
-      ctx.shadowColor = holo.glow;
-      ctx.fillRect(nutX - 1, -neckWidthAtNut / 2 - 1, 5, neckWidthAtNut + 2);
-      ctx.shadowBlur = 0;
+      ctx.fillRect(nutX - 4, -neckWidthAtNut / 2 - 1, 5, neckWidthAtNut + 2);
 
-      // Active Chord Position Markers (glowing cyan dots in standard mode; accessible colors/shapes in CB modes)
-      if (chord && chord.strings) {
+      // Active Chord Position Markers (soft warm glow when fretting hand holds a valid chord sign)
+      const pulse = isChordIlluminated ? 0.5 + 0.5 * Math.sin(now / 150) : 0;
+
+      if (hasFrettingHand && !chord) {
+        for (let sIdx = 0; sIdx < stringCount; sIdx++) {
+          const strY = -16 + (sIdx / (stringCount - 1 || 1)) * 32;
+          ctx.font = 'bold 10px Inter, sans-serif';
+          ctx.fillStyle = palette.muteHex;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('×', nutX - 14, strY);
+        }
+      } else if (chord && chord.strings) {
         chord.strings.forEach((strObj, sIdx) => {
           if (sIdx >= stringCount) return;
           const { fret, finger } = strObj;
           const strY = -16 + (sIdx / (stringCount - 1)) * 32;
 
           if (fret === 0) {
-            if (palette.useShapeCues) {
-              ctx.strokeStyle = palette.openHex;
-              ctx.lineWidth = 1.4;
+            const openCol = holo.openColor;
+            if (palette.useShapeCues || isChordIlluminated) {
+              ctx.strokeStyle = openCol;
+              ctx.lineWidth = isChordIlluminated ? 1.6 : 1.2;
               ctx.beginPath();
-              ctx.arc(nutX + 14, strY, 6, 0, Math.PI * 2);
+              ctx.arc(nutX - 14, strY, 5.8, 0, Math.PI * 2);
               ctx.stroke();
             }
             ctx.font = 'bold 10px Inter, sans-serif';
-            ctx.fillStyle = palette.id === 'standard' ? '#38E8FF' : palette.openHex;
+            ctx.fillStyle = openCol;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillText('O', nutX + 14, strY + 0.5);
+            ctx.fillText('O', nutX - 14, strY + 0.5);
           } else if (fret === -1) {
             if (palette.useShapeCues) {
               ctx.strokeStyle = palette.muteHex;
-              ctx.lineWidth = 1.3;
-              ctx.strokeRect(nutX + 9, strY - 5, 10, 10);
+              ctx.lineWidth = 1.2;
+              ctx.strokeRect(nutX - 19, strY - 5, 10, 10);
             }
             ctx.font = 'bold 11px Inter, sans-serif';
             ctx.fillStyle = palette.muteHex;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillText('×', nutX + 14, strY);
+            ctx.fillText('×', nutX - 14, strY);
           } else if (fret > 0 && fret <= totalActiveFrets) {
             const markerX = (fretXPositions[fret - 1] + fretXPositions[fret]) / 2;
-            const dotColor = palette.id === 'standard' ? '#22D3EE' : palette.primaryHex;
+            const dotColor = isTargetMatch ? '#52B788' : holo.markerFill;
 
-            ctx.shadowBlur = 12;
-            ctx.shadowColor = dotColor;
+            if (isChordIlluminated) {
+              ctx.save();
+              ctx.strokeStyle = dotColor;
+              ctx.globalAlpha = 0.35 + pulse * 0.35;
+              ctx.lineWidth = 1.8;
+              ctx.beginPath();
+              ctx.arc(markerX, strY, 10 + pulse * 2, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.restore();
+            }
+
+            ctx.shadowBlur = isChordIlluminated ? 8 : 3;
+            ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
             ctx.fillStyle = dotColor;
-            ctx.strokeStyle = palette.id === 'high-contrast' ? '#000000' : '#FFFFFF';
-            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = palette.id === 'high-contrast' ? '#000000' : '#F8FAFC';
+            ctx.lineWidth = 1.4;
 
             ctx.beginPath();
             if (palette.useShapeCues && finger === 1) {
@@ -899,7 +985,7 @@ export function ARView({
 
             ctx.shadowBlur = 0;
             ctx.font = 'bold 9.5px Inter, sans-serif';
-            ctx.fillStyle = palette.id === 'standard' ? '#04121C' : palette.onPrimaryTextHex;
+            ctx.fillStyle = palette.id === 'standard' ? '#1C140E' : palette.onPrimaryTextHex;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillText(finger ? `${finger}` : '', markerX, strY + 0.5);
@@ -907,46 +993,81 @@ export function ARView({
         });
       }
 
+      // Calm Live Fretboard Chord Banner (floating cleanly above the fretboard)
+      const bannerCenterX = (nutX + fretXPositions[Math.min(4, totalActiveFrets)]) * 0.5;
+      const bannerY = -neckWidthAtJoint / 2 - 22;
+      ctx.save();
+      let bannerText = '';
+      let bannerBorder = 'rgba(201, 169, 120, 0.50)';
+      let bannerTextCol = isLightBackdrop ? '#0f172a' : '#EDE0C8';
+
+      if (isChordIlluminated && chord) {
+        const fingerCount = detectedSign?.fingers || 1;
+        bannerText = isTargetMatch
+          ? `✓ ${chord.name.toUpperCase()} (${fingerCount}F) • TARGET MATCH`
+          : `● ${chord.name.toUpperCase()} (${fingerCount} Finger${fingerCount > 1 ? 's' : ''})`;
+        bannerBorder = isTargetMatch ? '#52B788' : holo.glow;
+        bannerTextCol = isTargetMatch ? '#6EE7B7' : '#F8FAFC';
+      } else if (hasFrettingHand) {
+        bannerText = '✕ MUTED ("chk") • Show 1:C  2:Em  3:G  4:D';
+        bannerBorder = 'rgba(248, 113, 113, 0.65)';
+        bannerTextCol = '#FCA5A5';
+      } else {
+        bannerText = 'Fret Hand Signs:  1:C  •  2:Em  •  3:G  •  4:D  •  Fist:Mute';
+      }
+
+      ctx.font = 'bold 10px Inter, sans-serif';
+      const padW = Math.max(170, ctx.measureText(bannerText).width + 22);
+      ctx.fillStyle = isLightBackdrop ? 'rgba(255, 255, 255, 0.90)' : 'rgba(15, 18, 24, 0.78)';
+      ctx.strokeStyle = bannerBorder;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(bannerCenterX - padW / 2, bannerY - 11, padW, 22, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = bannerTextCol;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(bannerText, bannerCenterX, bannerY + 0.5);
+      ctx.restore();
+
       ctx.restore();
     }
 
-    // 3. Sleek Holographic Headstock (extending RIGHT from Nut at +435)
+    // 3. Calm Acoustic Headstock (extending LEFT from Nut at -435)
     function drawHeadstock(ctx, palette) {
       ctx.save();
       const holo = getHoloAccent(palette);
-      const nutX = 435;
+      const nutX = -435;
 
-      // Minimal glowing headstock outline
       ctx.beginPath();
-      ctx.moveTo(nutX + 4, -18);
-      ctx.lineTo(nutX + 78, -23);
-      ctx.quadraticCurveTo(nutX + 90, -22, nutX + 91, -12);
-      ctx.lineTo(nutX + 91, 12);
-      ctx.quadraticCurveTo(nutX + 90, 22, nutX + 78, 23);
-      ctx.lineTo(nutX + 4, 18);
+      ctx.moveTo(nutX - 4, -18);
+      ctx.lineTo(nutX - 78, -23);
+      ctx.quadraticCurveTo(nutX - 90, -22, nutX - 91, -12);
+      ctx.lineTo(nutX - 91, 12);
+      ctx.quadraticCurveTo(nutX - 90, 22, nutX - 78, 23);
+      ctx.lineTo(nutX - 4, 18);
       ctx.closePath();
 
       ctx.fillStyle = holo.neckFill;
       ctx.fill();
-      ctx.shadowBlur = 10;
-      ctx.shadowColor = holo.glow;
       ctx.strokeStyle = holo.glow;
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 1.4;
       ctx.stroke();
-      ctx.shadowBlur = 0;
 
-      // 3-on-a-side holographic tuner keys
-      const pegXPositions = [nutX + 24, nutX + 46, nutX + 68];
+      // 3-on-a-side chrome tuning keys
+      const pegXPositions = [nutX - 24, nutX - 46, nutX - 68];
       pegXPositions.forEach((px) => {
         [-27, 27].forEach((py) => {
-          ctx.strokeStyle = holo.glow;
+          ctx.strokeStyle = '#9CA3AF';
           ctx.lineWidth = 1.6;
           ctx.beginPath();
           ctx.moveTo(px, py > 0 ? py - 6 : py + 6);
           ctx.lineTo(px, py);
           ctx.stroke();
 
-          ctx.fillStyle = holo.core;
+          ctx.fillStyle = '#D1D5DB';
           ctx.beginPath();
           ctx.ellipse(px, py, 4.5, 2.8, 0, 0, Math.PI * 2);
           ctx.fill();
@@ -956,37 +1077,42 @@ export function ARView({
       ctx.restore();
     }
 
-    // 4. Six Crisp Glowing Silver-Cyan Holographic Strings (Bridge -118 → Nut +435)
-    function drawRealisticStrings(ctx, stringCount, chord, now, palette) {
+    // 4. Six Natural Acoustic Strings with Damped Standing-Wave Sine Physics (Bridge +118 → Nut -435)
+    function drawRealisticStrings(ctx, stringCount, chord, now, palette, isChordIlluminated = false) {
       ctx.save();
       const holo = getHoloAccent(palette);
       const isStandard = palette.id === 'standard';
-      const startX = -118;
-      const endX = 435;
+      const startX = 118;
+      const endX = -435;
+      const neckJointX = -52;
+      const activeSpan = Math.abs(endX - neckJointX) * 0.64;
       const noteLabels = stringCount === 4 ? ['E', 'A', 'D', 'G'] : ['E', 'A', 'D', 'G', 'B', 'e'];
+      const softAcousticColors = ['#C8A274', '#C49F70', '#BF9A6C', '#BA9568', '#CBD5E1', '#E2E8F0'];
 
       for (let idx = 0; idx < stringCount; idx++) {
         const baseY = -16 + (idx / (stringCount - 1 || 1)) * 32;
         const vibration = vibratingStringsRef.current.get(idx);
         let amplitude = 0;
 
-        if (vibration) {
+        if (vibration && now >= vibration.startTime) {
           const elapsed = (now - vibration.startTime) / 1000;
-          if (elapsed < 0.38) {
-            const decay = Math.exp(-elapsed * 9);
-            amplitude = vibration.intensity * 5.5 * decay * Math.sin(elapsed * vibration.freq * Math.PI);
+          const maxDur = vibration.duration || 0.65;
+          const decayRate = vibration.decayRate || 5.2;
+          if (elapsed < maxDur) {
+            const decay = Math.exp(-elapsed * decayRate);
+            amplitude = vibration.intensity * 6.2 * decay * Math.sin(elapsed * vibration.freq * Math.PI * 2);
           } else {
             vibratingStringsRef.current.delete(idx);
           }
         }
 
-        const isVibrating = amplitude !== 0;
+        const isVibrating = Math.abs(amplitude) > 0.04;
+        const strChordState = chord?.strings?.[idx];
+        const isMuted = !chord || strChordState?.fret === -1;
         const stringColor = isStandard
-          ? holo.stringBase
+          ? (softAcousticColors[idx] || holo.stringBase)
           : (palette.stringColors[idx] || holo.stringBase);
 
-        const strChordState = chord?.strings?.[idx];
-        const isMuted = strChordState?.fret === -1;
         if (palette.useShapeCues && isMuted) {
           ctx.setLineDash([4, 4]);
         } else if (palette.useShapeCues && idx % 2 === 1) {
@@ -995,22 +1121,38 @@ export function ARView({
           ctx.setLineDash([]);
         }
 
-        const gauge = isVibrating ? 2.4 : 0.85 + (stringCount - 1 - idx) * 0.22;
+        const gauge = isVibrating ? 2.2 : 0.9 + (stringCount - 1 - idx) * 0.22;
 
-        ctx.shadowBlur = isVibrating ? 14 : 4;
-        ctx.shadowColor = isVibrating ? '#FFFFFF' : holo.glow;
-        ctx.strokeStyle = isVibrating ? '#FFFFFF' : stringColor;
-        ctx.globalAlpha = isVibrating ? 1 : 0.86;
+        ctx.shadowBlur = isVibrating ? 7 : 0;
+        ctx.shadowColor = isVibrating ? '#FEF3C7' : 'transparent';
+        ctx.strokeStyle = isVibrating ? '#FFFBEB' : stringColor;
+        ctx.globalAlpha = isVibrating ? 1 : (isMuted && isChordIlluminated ? 0.32 : 0.85);
         ctx.lineWidth = gauge;
 
+        // If a fret > 0 is pressed, the vibrating standing wave terminates at that fret wire!
+        let vibrateEndX = endX;
+        if (strChordState && strChordState.fret > 0 && strChordState.fret <= 5) {
+          const ratio = (1 - Math.pow(0.92, strChordState.fret)) / (1 - Math.pow(0.92, 5));
+          vibrateEndX = endX + activeSpan * ratio;
+        }
+
         ctx.beginPath();
-        if (amplitude === 0) {
+        if (!isVibrating) {
           ctx.moveTo(startX, baseY);
           ctx.lineTo(endX, baseY);
         } else {
+          // Multi-segment damped sine standing wave: y(u) = baseY + A * sin(π * u)
+          const segments = 16;
           ctx.moveTo(startX, baseY);
-          const midX = (startX + endX) / 2;
-          ctx.quadraticCurveTo(midX, baseY + amplitude, endX, baseY);
+          for (let s = 1; s <= segments; s++) {
+            const u = s / segments;
+            const sx = startX + (vibrateEndX - startX) * u;
+            const sy = baseY + amplitude * Math.sin(Math.PI * u);
+            ctx.lineTo(sx, sy);
+          }
+          if (vibrateEndX > endX) {
+            ctx.lineTo(endX, baseY);
+          }
         }
         ctx.stroke();
 
@@ -1021,45 +1163,45 @@ export function ARView({
           ctx.shadowBlur = 0;
           ctx.font = 'bold 8px monospace';
           ctx.fillStyle = stringColor;
-          ctx.textAlign = 'right';
+          ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
-          ctx.fillText(noteLabels[idx] || '', startX - 18, baseY);
+          ctx.fillText(noteLabels[idx] || '', startX + 18, baseY);
         }
       }
 
       ctx.restore();
     }
 
-    // 5. Concentric Glowing Cyan Holographic Soundhole & Rosette (matches reference image)
+    // 5. Calm Concentric Acoustic Soundhole & Rosette (no harsh glare)
     function drawRealisticSoundhole(ctx, isHandInZone, palette) {
       ctx.save();
       const holo = getHoloAccent(palette);
       const radius = 44;
 
-      // Subtle translucent dark soundhole interior
       ctx.beginPath();
       ctx.arc(0, 0, radius, 0, Math.PI * 2);
       const interior = ctx.createRadialGradient(0, 0, 6, 0, 0, radius);
-      interior.addColorStop(0, 'rgba(6, 14, 24, 0.55)');
-      interior.addColorStop(1, 'rgba(2, 6, 12, 0.82)');
+      interior.addColorStop(0, 'rgba(18, 12, 8, 0.62)');
+      interior.addColorStop(1, 'rgba(8, 5, 3, 0.84)');
       ctx.fillStyle = interior;
       ctx.fill();
 
-      // 3 crisp concentric glowing cyan holographic rings
-      const activeGlow = isHandInZone ? (palette.id === 'standard' ? '#38E8FF' : palette.zoneActiveHex) : holo.glow;
+      const activeRing = isHandInZone
+        ? (palette.id === 'standard' ? '#6EE7B7' : palette.zoneActiveHex)
+        : holo.glow;
       const rings = [
-        { r: radius, w: isHandInZone ? 2.8 : 2.0, alpha: 0.95, blur: isHandInZone ? 18 : 10 },
-        { r: radius + 7, w: isHandInZone ? 2.0 : 1.4, alpha: 0.72, blur: 8 },
-        { r: radius + 14, w: 1.1, alpha: 0.42, blur: 5 },
+        { r: radius, w: isHandInZone ? 2.4 : 1.6, alpha: 0.85, blur: isHandInZone ? 8 : 0 },
+        { r: radius + 6.5, w: 1.2, alpha: 0.50, blur: 0 },
+        { r: radius + 12, w: 0.9, alpha: 0.28, blur: 0 },
       ];
 
       rings.forEach(({ r, w, alpha, blur }) => {
         ctx.save();
-        ctx.strokeStyle = activeGlow;
+        ctx.strokeStyle = activeRing;
         ctx.globalAlpha = alpha;
         ctx.lineWidth = w;
         ctx.shadowBlur = blur;
-        ctx.shadowColor = activeGlow;
+        ctx.shadowColor = activeRing;
         if (palette.useShapeCues && isHandInZone && r === radius) {
           ctx.setLineDash([8, 4]);
         }
@@ -1079,33 +1221,30 @@ export function ARView({
       ctx.restore();
     }
 
-    // 6. Minimal Holographic Bridge (LEFT of Soundhole at -118)
+    // 6. Calm Rosewood Acoustic Bridge (RIGHT of Soundhole at +118)
     function drawRealisticBridge(ctx, stringCount, palette) {
       ctx.save();
       const holo = getHoloAccent(palette);
-      const bx = -118;
+      const bx = 118;
 
       ctx.fillStyle = holo.neckFill;
       ctx.strokeStyle = holo.glow;
-      ctx.shadowBlur = 8;
-      ctx.shadowColor = holo.glow;
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.roundRect(bx - 14, -26, 24, 52, 5);
+      ctx.roundRect(bx - 10, -26, 24, 52, 5);
       ctx.fill();
       ctx.stroke();
-      ctx.shadowBlur = 0;
 
-      // Glowing saddle bar
+      // Bone saddle bar
       ctx.fillStyle = holo.core;
-      ctx.fillRect(bx + 2, -19, 2.5, 38);
+      ctx.fillRect(bx - 4, -19, 2.5, 38);
 
-      // 6 glowing bridge pin dots
+      // 6 ivory bridge pin dots
       for (let i = 0; i < stringCount; i++) {
         const py = -16 + (i / (stringCount - 1 || 1)) * 32;
         ctx.fillStyle = holo.core;
         ctx.beginPath();
-        ctx.arc(bx - 6, py, 1.8, 0, Math.PI * 2);
+        ctx.arc(bx + 6, py, 1.8, 0, Math.PI * 2);
         ctx.fill();
       }
 
@@ -1312,12 +1451,38 @@ export function ARView({
       const idlePillText = isLightBackdrop ? 'rgba(30, 41, 59, 0.85)' : 'rgba(255, 255, 255, 0.5)';
       const activeRightStroke = palette.primaryHex === '#09090B' ? '#FFFFFF' : palette.primaryHex;
 
-      // Left Pill: Strumming Zone (over guitar soundhole on LEFT side of selfie view)
+      // Left Pill: Fretting Neck & Stabilized Chord Sign (on LEFT side of screen)
+      const detectedChord = hand?.detectedChord;
+      const fretLabel = hasLeft
+        ? (detectedChord?.id
+            ? `✓ ${detectedChord.name.toUpperCase()} (${detectedChord.fingers}F)`
+            : '✕ MUTED (FIST)')
+        : '○ SHOW 1-4 FINGERS';
+      ctx.fillStyle = hasLeft ? activePillFill : idlePillFill;
+      ctx.strokeStyle = hasLeft
+        ? (detectedChord?.id ? '#C9A978' : palette.muteHex)
+        : idlePillStroke;
+      ctx.lineWidth = hasLeft ? 1.5 : 1;
+      if (palette.useShapeCues) ctx.setLineDash([5, 3]);
+      ctx.beginPath();
+      ctx.roundRect(padX, padY, 202, 26, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.setLineDash([]);
+      ctx.fillStyle = hasLeft
+        ? (detectedChord?.id ? '#EDE0C8' : palette.muteHex)
+        : idlePillText;
+      ctx.textAlign = 'left';
+      ctx.fillText(fretLabel, padX + 8, padY + 16);
+
+      // Right Pill: Strumming Zone (over guitar soundhole on RIGHT side of screen)
+      const rightX = w - 205;
       ctx.fillStyle = hasRight ? activePillFill : idlePillFill;
       ctx.strokeStyle = hasRight ? activeRightStroke : idlePillStroke;
       ctx.lineWidth = hasRight ? 1.8 : 1;
       ctx.beginPath();
-      ctx.roundRect(padX, padY, 190, 26, 6);
+      ctx.roundRect(rightX, padY, 190, 26, 6);
       ctx.fill();
       ctx.stroke();
 
@@ -1327,28 +1492,6 @@ export function ARView({
         hasRight
           ? (hand.strummingHand.isInZone ? '■ STRUM READY' : '✓ STRUM HAND')
           : '○ STRUM HERE',
-        padX + 8,
-        padY + 16
-      );
-
-      // Right Pill: Fretting Neck (on RIGHT side of selfie view)
-      const rightX = w - 205;
-      ctx.fillStyle = hasLeft ? activePillFill : idlePillFill;
-      ctx.strokeStyle = hasLeft ? palette.secondaryHex : idlePillStroke;
-      ctx.lineWidth = hasLeft ? 1.5 : 1;
-      if (palette.useShapeCues) ctx.setLineDash([5, 3]);
-      ctx.beginPath();
-      ctx.roundRect(rightX, padY, 185, 26, 6);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.setLineDash([]);
-      ctx.fillStyle = hasLeft ? palette.secondaryHex : idlePillText;
-      ctx.textAlign = 'left';
-      ctx.fillText(
-        hasLeft
-          ? `✓ FRET ${hand.frettingHand.hoveredFret || 1} LOCKED`
-          : '○ HOLD NECK HERE',
         rightX + 8,
         padY + 16
       );
@@ -1360,10 +1503,10 @@ export function ARView({
     function drawIdleGuide(ctx, cx, cy, now, isLightBackdrop = false) {
       ctx.save();
       const hintOffset = Math.sin(now / 300) * 6;
-      ctx.fillStyle = isLightBackdrop ? 'rgba(15, 23, 42, 0.78)' : 'rgba(200, 248, 255, 0.82)';
+      ctx.fillStyle = isLightBackdrop ? 'rgba(15, 23, 42, 0.78)' : 'rgba(237, 224, 200, 0.78)';
       ctx.font = '12px Inter, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('Strum over Soundhole (Left) • Fret on Neck (Right)', cx + 115, cy - 140 + hintOffset);
+      ctx.fillText('Fret on Neck (Left) • Strum over Soundhole (Right)', cx - 115, cy - 140 + hintOffset);
       ctx.fillText('⌄', cx, cy + 72 + hintOffset);
       ctx.restore();
     }
@@ -1442,7 +1585,6 @@ export function ARView({
       className={`relative w-full h-full overflow-hidden select-none cursor-pointer transition-colors duration-300 ${
         theme === 'light' ? 'bg-slate-100' : 'bg-black'
       }`}
-      title="Hold both hands up like a real guitar! Left hand frets chords, Right hand strums soundhole."
     >
       <video
         ref={videoRef}

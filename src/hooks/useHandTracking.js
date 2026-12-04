@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import HandTrackingService, {
   DEFAULT_STRUM_ZONE,
   MIN_VELOCITY_THRESHOLD,
+  MUTED_CHORD_SIGN,
 } from '../services/handTracking';
 
 export function useHandTracking(videoRef, options = {}) {
@@ -10,6 +11,7 @@ export function useHandTracking(videoRef, options = {}) {
     onStrum,
     stringPositions = [],
     strumZone = DEFAULT_STRUM_ZONE,
+    handedness = 'right',
     sensitivity = 1.0,
     debugMode = false,
   } = options;
@@ -24,6 +26,7 @@ export function useHandTracking(videoRef, options = {}) {
   const [handData, setHandData] = useState({
     frettingHand: null,
     strummingHand: null,
+    detectedChord: MUTED_CHORD_SIGN,
     handsCount: 0,
     isInZone: false,
     strumming: false,
@@ -76,12 +79,18 @@ export function useHandTracking(videoRef, options = {}) {
     }
   }, [stringPositions]);
 
-  // Update strum zone in service
+  // Update strum zone & handedness in service
   useEffect(() => {
     if (serviceRef.current && strumZone) {
       serviceRef.current.setStrumZone(strumZone);
     }
   }, [strumZone]);
+
+  useEffect(() => {
+    if (serviceRef.current) {
+      serviceRef.current.setHandedness(handedness);
+    }
+  }, [handedness]);
 
   // Init Google MediaPipe HandLandmarker and VIDEO tracking loop
   useEffect(() => {
@@ -92,6 +101,7 @@ export function useHandTracking(videoRef, options = {}) {
       setHandData({
         frettingHand: null,
         strummingHand: null,
+        detectedChord: MUTED_CHORD_SIGN,
         handsCount: 0,
         isInZone: false,
         strumming: false,
@@ -122,6 +132,7 @@ export function useHandTracking(videoRef, options = {}) {
             }
           },
           strumZone,
+          handedness,
           debugMode: debugModeRef.current,
         });
 

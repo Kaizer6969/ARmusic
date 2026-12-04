@@ -51,17 +51,17 @@ export const HAND_CONNECTIONS = [
   [5, 9], [9, 13], [13, 17],
 ];
 
-// Default Strum Zone (Over guitar soundhole on LEFT side of mirrored selfie view)
+// Default Strum Zone (Over guitar soundhole on RIGHT side of screen)
 export const DEFAULT_STRUM_ZONE = {
-  x: 0.12,
+  x: 0.46,
   y: 0.36,
-  width: 0.36,
+  width: 0.38,
   height: 0.46,
 };
 
-// Default Fretboard Zone (Over tilted guitar neck on RIGHT side of mirrored selfie view)
+// Default Fretboard Zone (Over tilted guitar neck on LEFT side of screen)
 export const DEFAULT_FRET_ZONE = {
-  x: 0.46,
+  x: 0.06,
   y: 0.28,
   width: 0.48,
   height: 0.48,
@@ -73,8 +73,25 @@ export const DEFAULT_COOLDOWN_MS = COOLDOWN_MS;
 export const MIN_VELOCITY_THRESHOLD = 0.12;
 // Minimum normalized frame-to-frame vertical fingertip movement; filters idle hand jitter
 export const MIN_MOVEMENT_THRESHOLD = 0.008;
-// Vertical travel (normalized) for an "air strum" sweep that doesn't cross the drawn strings
-const AIR_STRUM_MIN_DY = 0.03;
+
+// Gesture stabilization buffer length (consecutive frames required to switch chord sign)
+export const CHORD_STABILIZE_FRAMES = 5;
+const STABLE_REQUIRED_COUNT = 4;
+
+// Finger-sign -> Chord lookup table
+export const FINGER_SIGN_CHORDS = {
+  1: { id: 'C', name: 'C Major', fingers: 1, isMuted: false },
+  2: { id: 'Em', name: 'Em', fingers: 2, isMuted: false },
+  3: { id: 'G', name: 'G Major', fingers: 3, isMuted: false },
+  4: { id: 'D', name: 'D Major', fingers: 4, isMuted: false },
+};
+
+export const MUTED_CHORD_SIGN = {
+  id: null,
+  name: 'Muted ("chk")',
+  fingers: 0,
+  isMuted: true,
+};
 
 /**
  * STRUM_ZONE is authored in mirrored *screen* space (what the user sees on the selfie view).
@@ -104,12 +121,13 @@ const CDN_MODEL_PATH =
 
 class HandTrackingService {
   constructor(options = {}) {
-    const { onStrum, onHandUpdate, strumZone, fretZone, debugMode } = options;
+    const { onStrum, onHandUpdate, strumZone, fretZone, handedness = 'right', debugMode } = options;
 
     this._onStrum = onStrum || (() => {});
     this._onHandUpdate = onHandUpdate || (() => {});
     this._strumZone = { ...DEFAULT_STRUM_ZONE, ...strumZone };
     this._fretZone = { ...DEFAULT_FRET_ZONE, ...fretZone };
+    this._handedness = handedness === 'left' ? 'left' : 'right';
     this._debugMode = !!debugMode;
 
     /** @type {HandLandmarker|null} */
@@ -129,6 +147,10 @@ class HandTrackingService {
     this._prevFingerY = null;
     this._prevFingerX = null;
     this._prevFingerTime = 0;
+
+    // 4–5 frame chord finger-sign stabilization buffer
+    this._chordBuffer = [];
+    this._stabilizedChord = { ...MUTED_CHORD_SIGN };
 
     // Monotonic MediaPipe VIDEO-mode timestamp & frame dedup state
     this._lastDetectTimestamp = 0;
@@ -233,7 +255,89 @@ class HandTrackingService {
     this._strumHistory = [];
     this._stringCooldowns.clear();
     this._lastResults = null;
+    this._chordBuffer = [];
+    this._stabilizedChord = { ...MUTED_CHORD_SIGN };
     this._resetFingerState();
+  }
+
+  setHandedness(handedness) {
+    this._handedness = handedness === 'left' ? 'left' : 'right';
+  }
+
+  /**
+   * Detect extended vs curled fingers on the fretting hand by comparing fingertips
+   * (8, 12, 16, 20) against PIP joints (6, 10, 14, 18), reinforced by wrist radial distance
+   * so signs remain reliable even if the hand tilts along the guitar neck.
+   */
+  _detectFrettingChordCandidate(screenLandmarks) {
+    if (!screenLandmarks || screenLandmarks.length < 21) {
+      return { chord: { ...MUTED_CHORD_SIGN }, extendedFingers: { index: false, middle: false, ring: false, pinky: false } };
+    }
+
+    const wrist = screenLandmarks[LANDMARK_WRIST];
+    const midMcp = screenLandmarks[LANDMARK_MIDDLE_MCP];
+    const isUpright = wrist.y > midMcp.y + 0.02;
+
+    const isExtended = (tipIdx, pipIdx, mcpIdx) => {
+      const tip = screenLandmarks[tipIdx];
+      const pip = screenLandmarks[pipIdx];
+      const mcp = screenLandmarks[mcpIdx];
+      const dTip = Math.hypot(tip.x - wrist.x, tip.y - wrist.y);
+      const dPip = Math.hypot(pip.x - wrist.x, pip.y - wrist.y);
+      const dMcp = Math.hypot(mcp.x - wrist.x, mcp.y - wrist.y);
+      if (isUpright) {
+        return tip.y < pip.y - 0.008 && dTip > dPip * 1.04 && dTip > dMcp * 1.15;
+      }
+      return dTip > dPip * 1.15 && dTip > dMcp * 1.25;
+    };
+
+    const extendedFingers = {
+      index: isExtended(LANDMARK_INDEX_TIP, LANDMARK_INDEX_PIP, LANDMARK_INDEX_MCP),
+      middle: isExtended(LANDMARK_MIDDLE_TIP, LANDMARK_MIDDLE_PIP, LANDMARK_MIDDLE_MCP),
+      ring: isExtended(LANDMARK_RING_TIP, LANDMARK_RING_PIP, LANDMARK_RING_MCP),
+      pinky: isExtended(LANDMARK_PINKY_TIP, LANDMARK_PINKY_PIP, LANDMARK_PINKY_MCP),
+    };
+
+    const { index, middle, ring, pinky } = extendedFingers;
+    let count = 0;
+
+    // Clean canonical finger signs first, with natural count fallback
+    if (index && !middle && !ring && !pinky) {
+      count = 1; // 1 finger (Index) = C Major
+    } else if (index && middle && !ring && !pinky) {
+      count = 2; // 2 fingers (Index + Middle) = Em
+    } else if (index && middle && ring && !pinky) {
+      count = 3; // 3 fingers (Index + Middle + Ring) = G Major
+    } else if (index && middle && ring && pinky) {
+      count = 4; // 4 fingers (Index + Middle + Ring + Pinky) = D Major
+    } else {
+      count = [index, middle, ring, pinky].filter(Boolean).length;
+    }
+
+    const chord = count >= 1 && count <= 4 ? { ...FINGER_SIGN_CHORDS[count] } : { ...MUTED_CHORD_SIGN };
+    return { chord, extendedFingers };
+  }
+
+  /**
+   * Push raw candidate into a 5-frame stabilization window; commit a new chord only when
+   * at least 4 of the last 5 frames match so the detected chord never flickers.
+   */
+  _stabilizeChord(candidateChord) {
+    const key = candidateChord?.id || 'MUTED';
+    this._chordBuffer.push(key);
+    if (this._chordBuffer.length > CHORD_STABILIZE_FRAMES) {
+      this._chordBuffer.shift();
+    }
+
+    let matchCount = 0;
+    for (const k of this._chordBuffer) {
+      if (k === key) matchCount++;
+    }
+
+    if (matchCount >= STABLE_REQUIRED_COUNT) {
+      this._stabilizedChord = candidateChord?.id ? { ...candidateChord } : { ...MUTED_CHORD_SIGN };
+    }
+    return this._stabilizedChord;
   }
 
   _resetFingerState() {
@@ -312,9 +416,11 @@ class HandTrackingService {
     if (!results || !results.landmarks || results.landmarks.length === 0) {
       this._strumHistory = [];
       this._resetFingerState();
+      const detectedChord = this._stabilizeChord(MUTED_CHORD_SIGN);
       this._onHandUpdate({
         frettingHand: null,
         strummingHand: null,
+        detectedChord,
         handsCount: 0,
         isInZone: false,
         strumming: false,
@@ -368,15 +474,17 @@ class HandTrackingService {
       };
     });
 
-    // Classify hands in mirrored selfie view:
-    // Left side of screen = Strumming Hand (over soundhole/body)
-    // Right side of screen = Fretting Hand (on tilted neck, SILENT)
+    // Classify hands on screen (respects right-handed default vs left-handed setting):
+    // Right-handed (default): Left side of screen = Fretting Hand (neck), Right side = Strumming Hand (soundhole)
+    // Left-handed: Left side of screen = Strumming Hand, Right side = Fretting Hand
+    const isLeftHanded = this._handedness === 'left';
+
     if (processedHands.length === 1) {
       const hand = processedHands[0];
       const insideStrum = this.isInStrumZoneRaw(hand.rawIndexTip.x, hand.rawIndexTip.y);
 
-      // Single hand on neck side (> 0.52) and outside strum zone is Fretting Hand (silent)
-      if (!insideStrum && hand.centerX > 0.52) {
+      const onNeckSide = isLeftHanded ? hand.centerX > 0.52 : hand.centerX < 0.48;
+      if (!insideStrum && onNeckSide) {
         frettingHand = hand;
         strummingHand = null;
       } else {
@@ -384,26 +492,40 @@ class HandTrackingService {
         frettingHand = null;
       }
     } else {
-      // 2 Hands: Leftmost on screen = Strumming (over soundhole), Rightmost = Fretting (on neck, silent)
       processedHands.sort((a, b) => a.centerX - b.centerX);
-      if (processedHands[0].centerX <= 0.62) {
-        strummingHand = processedHands[0];
+      if (isLeftHanded) {
+        if (processedHands[0].centerX <= 0.62) {
+          strummingHand = processedHands[0];
+        }
+        frettingHand = processedHands[1];
+      } else {
+        frettingHand = processedHands[0];
+        if (processedHands[1].centerX >= 0.38) {
+          strummingHand = processedHands[1];
+        }
       }
-      frettingHand = processedHands[1];
     }
 
-    // ── 1. Process Fretting Hand (Right side of selfie screen - Always Silent) ──
+    // ── 1. Process Fretting Hand (Chord Finger-Sign Detection + Stabilization) ──
     let frettingData = null;
+    let detectedChord = null;
+
     if (frettingHand) {
       const { screenLandmarks, rawLandmarks, indexTip, middleTip, ringTip, pinkyTip, thumbTip, confidence, mpCategory } = frettingHand;
       const inFretArea = this.isInFretZone(indexTip.x, indexTip.y);
 
       let hoveredFret = null;
-      if (indexTip.x >= 0.46 && indexTip.x <= 0.94) {
-        // Nut is on the far right (~0.94), higher frets move inward toward the soundhole (~0.46)
+      if (!isLeftHanded && indexTip.x >= 0.06 && indexTip.x <= 0.54) {
+        // Nut is on the far left (~0.06), higher frets move right toward the soundhole (~0.54)
+        const normFretPos = (indexTip.x - 0.06) / (0.54 - 0.06);
+        hoveredFret = Math.max(1, Math.min(5, Math.ceil(normFretPos * 5)));
+      } else if (isLeftHanded && indexTip.x >= 0.46 && indexTip.x <= 0.94) {
         const normFretPos = (0.94 - indexTip.x) / (0.94 - 0.46);
         hoveredFret = Math.max(1, Math.min(5, Math.ceil(normFretPos * 5)));
       }
+
+      const { chord: candidateChord, extendedFingers } = this._detectFrettingChordCandidate(screenLandmarks);
+      detectedChord = this._stabilizeChord(candidateChord);
 
       frettingData = {
         screenLandmarks,
@@ -415,11 +537,16 @@ class HandTrackingService {
           ring: ringTip,
           pinky: pinkyTip,
         },
+        extendedFingers,
+        detectedChord,
         inFretArea,
         hoveredFret,
         confidence,
         mpCategory,
       };
+    } else {
+      // No fretting hand present -> stabilize toward Muted percussive strum ("chk")
+      detectedChord = this._stabilizeChord(MUTED_CHORD_SIGN);
     }
 
     // ── 2. Process Strumming Hand (Right Hand) ──
@@ -470,6 +597,11 @@ class HandTrackingService {
 
           // Per-string debounce (COOLDOWN_MS) prevents double-triggering
           const ready = crossed.filter((i) => now - (this._stringCooldowns.get(i) || 0) >= this._cooldownMs);
+          if (direction === "up") {
+            ready.sort((a, b) => b - a);
+          } else {
+            ready.sort((a, b) => a - b);
+          }
           const chordReady = now - this._lastChordStrumTime >= this._cooldownMs;
           const fastSweep = velocity >= this._minVelocityThreshold;
 
@@ -479,26 +611,38 @@ class HandTrackingService {
             this._onStrum(event);
           };
 
+          // Strictly trigger ONLY when the strumming hand crosses the virtual strings
           if (ready.length >= 2 && fastSweep && chordReady) {
-            // Fast sweep across several strings in one frame = full chord strum
+            // Fast sweep across multiple strings = full chord strum (or muted "chk" if no chord sign held)
             this._lastChordStrumTime = now;
             ready.forEach((i) => this._stringCooldowns.set(i, now));
-            emit({ stringIndex: ready[0], direction, velocity: volume, isChordStrum: true, timestamp: now });
+            emit({
+              stringIndex: ready[0],
+              crossedStrings: ready,
+              direction,
+              velocity: volume,
+              isChordStrum: true,
+              detectedChordId: detectedChord?.id || null,
+              detectedChordName: detectedChord?.name || MUTED_CHORD_SIGN.name,
+              isMuted: !detectedChord?.id,
+              timestamp: now,
+            });
           } else if (ready.length > 0) {
-            // Slow, deliberate movement = individual string plucks
+            // Deliberate string-by-string pluck across virtual strings
             ready.forEach((i) => {
               this._stringCooldowns.set(i, now);
-              emit({ stringIndex: i, direction, velocity: volume, isChordStrum: false, timestamp: now });
+              emit({
+                stringIndex: i,
+                crossedStrings: [i],
+                direction,
+                velocity: volume,
+                isChordStrum: false,
+                detectedChordId: detectedChord?.id || null,
+                detectedChordName: detectedChord?.name || MUTED_CHORD_SIGN.name,
+                isMuted: !detectedChord?.id,
+                timestamp: now,
+              });
             });
-          } else if (
-            crossed.length === 0 &&
-            fastSweep &&
-            chordReady &&
-            Math.abs(dy) >= AIR_STRUM_MIN_DY
-          ) {
-            // Air-strum fallback: big fast sweep inside the zone that misses the drawn strings
-            this._lastChordStrumTime = now;
-            emit({ stringIndex: 0, direction, velocity: volume, isChordStrum: true, timestamp: now });
           }
         }
       }
@@ -528,10 +672,11 @@ class HandTrackingService {
       this._resetFingerState();
     }
 
-    // Emit dual-hand update
+    // Emit dual-hand update including stabilized chord sign
     this._onHandUpdate({
       frettingHand: frettingData,
       strummingHand: strummingData,
+      detectedChord,
       handsCount: results.landmarks.length,
       isInZone: strummingData?.isInZone || false,
       strumming: isStrumming,

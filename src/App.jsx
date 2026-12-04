@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useCamera } from './hooks/useCamera';
 import { useHandTracking } from './hooks/useHandTracking';
 import { useAudio } from './hooks/useAudio';
+import { usePWAInstall } from './hooks/usePWAInstall';
 
 import ARView from './components/ARView';
 import Toolbar from './components/Toolbar';
@@ -18,6 +19,7 @@ import TuningPanel from './components/TuningPanel';
 import StrumZoneCalibrator from './components/StrumZoneCalibrator';
 import PlayingGuideModal from './components/PlayingGuideModal';
 import LandingPage from './components/LandingPage';
+import InstallPWABanner from './components/InstallPWABanner';
 
 import chords, { getChordById } from './data/chords';
 import lessons from './data/lessons';
@@ -101,7 +103,7 @@ export default function App() {
   const [debugMode, setDebugMode] = useState(false);
   const [showWelcome, setShowWelcome] = useState(true);
   const [showGuide, setShowGuide] = useState(false);
-  const [autoChordEnabled, setAutoChordEnabled] = useState(true);
+  const [autoChordEnabled, setAutoChordEnabled] = useState(false);
   const [anchorMode, setAnchorMode] = useState('fixed'); // 'fixed' (locked guitar) | 'dynamic' (follows hands)
 
   // Feedback & Telemetry
@@ -151,6 +153,7 @@ export default function App() {
     setVolume,
     playString,
     playStrum,
+    playMutedStrum,
     setEffect,
     toggleEffect,
     effects,
@@ -159,19 +162,31 @@ export default function App() {
     loadTuningPreset,
   } = useAudio();
 
+  const {
+    isIOS,
+    canInstallNatively,
+    showInstallBanner,
+    promptInstall,
+    dismissPrompt,
+  } = usePWAInstall();
+
   // ── Direct Strum Trigger (Mouse, Touch, Spacebar, Button) ───────────────────
   const handleDirectStrum = useCallback(
     (direction = 'down', velocity = 0.85, chordIdOverride = null) => {
       const targetChord = chordIdOverride ? getChordById(chordIdOverride) || activeChord : activeChord;
       if (!targetChord || !targetChord.strings) return;
       const activeNotes = targetChord.strings.map((s) => (s.fret !== -1 ? s.note : null));
-      playStrum(activeNotes, direction, velocity, 22);
+      playStrum(activeNotes, direction, velocity);
 
       setLastStrumFeedback({
         stringIndex: 0,
         direction,
         velocity,
         isChordStrum: true,
+        isMuted: false,
+        isCorrect: true,
+        playedChordId: targetChord.id,
+        playedChordName: targetChord.name,
         timestamp: performance.now(),
       });
 
@@ -191,50 +206,100 @@ export default function App() {
     [activeChord, playStrum]
   );
 
-  // ── Hand Tracking Strum Handler ─────────────────────────────────────────────
+  // ── Hand Tracking Strum Handler (Two-Hand Chord Sign + String-Crossing Strum) ──
   const handleHandStrum = useCallback(
     (strumEvent) => {
-      const { stringIndex, direction, velocity, isChordStrum, timestamp } = strumEvent;
+      const {
+        stringIndex,
+        direction,
+        velocity,
+        isChordStrum,
+        detectedChordId,
+        detectedChordName,
+        isMuted,
+        timestamp,
+      } = strumEvent;
 
-      if (!activeChord || !activeChord.strings) return;
+      // Closed fist or no fretting hand -> Muted percussive string slap ("chk")
+      if (isMuted || !detectedChordId) {
+        playMutedStrum(direction, velocity);
+        setLastStrumFeedback({
+          stringIndex: stringIndex || 0,
+          direction,
+          velocity,
+          isChordStrum: true,
+          isMuted: true,
+          isCorrect: false,
+          playedChordId: null,
+          playedChordName: detectedChordName || 'Muted ("chk")',
+          timestamp,
+        });
+        setStreak(0);
+        setTelemetryStats((stats) => ({
+          ...stats,
+          totalStrums: stats.totalStrums + 1,
+          currentStreak: 0,
+          avgVelocity: stats.avgVelocity * 0.9 + velocity * 0.1,
+        }));
+        return;
+      }
+
+      const playedChord = getChordById(detectedChordId) || activeChord;
+      if (!playedChord || !playedChord.strings) return;
 
       if (isChordStrum) {
-        // Natural air-sweep chord strum
-        const activeNotes = activeChord.strings.map((s) => (s.fret !== -1 ? s.note : null));
-        playStrum(activeNotes, direction, velocity, 22);
+        // Velocity-staggered (15–25ms) acoustic chord strum across unmuted strings
+        const activeNotes = playedChord.strings.map((s) => (s.fret !== -1 ? s.note : null));
+        playStrum(activeNotes, direction, velocity);
       } else {
-        // Single string trigger
-        const stringObj = activeChord.strings[stringIndex];
+        // Deliberate single-string pluck on the held chord
+        const stringObj = playedChord.strings[stringIndex];
         if (stringObj && stringObj.fret !== -1 && stringObj.note) {
           playString(stringIndex, stringObj.note, velocity);
         } else {
-          const activeNotes = activeChord.strings.map((s) => (s.fret !== -1 ? s.note : null));
-          playStrum(activeNotes, direction, velocity, 22);
+          // Crossed a muted string of the held chord -> subtle percussive mute tick
+          playMutedStrum(direction, velocity * 0.65);
         }
       }
+
+      const matchedTarget = Boolean(activeChord && playedChord.id === activeChord.id);
 
       setLastStrumFeedback({
         stringIndex: stringIndex || 0,
         direction,
         velocity,
         isChordStrum: !!isChordStrum,
+        isMuted: false,
+        isCorrect: matchedTarget,
+        playedChordId: playedChord.id,
+        playedChordName: playedChord.name,
         timestamp,
       });
 
-      setStreak((prev) => {
-        const next = prev + 1;
+      if (matchedTarget) {
+        setStreak((prev) => {
+          const next = prev + 1;
+          setTelemetryStats((stats) => ({
+            ...stats,
+            totalStrums: stats.totalStrums + 1,
+            correctStrums: stats.correctStrums + 1,
+            currentStreak: next,
+            bestStreak: Math.max(stats.bestStreak, next),
+            avgVelocity: stats.avgVelocity * 0.9 + velocity * 0.1,
+          }));
+          return next;
+        });
+      } else {
+        setStreak(0);
         setTelemetryStats((stats) => ({
           ...stats,
           totalStrums: stats.totalStrums + 1,
-          correctStrums: stats.correctStrums + 1,
-          currentStreak: next,
-          bestStreak: Math.max(stats.bestStreak, next),
+          currentStreak: 0,
           avgVelocity: stats.avgVelocity * 0.9 + velocity * 0.1,
         }));
-        return next;
-      });
+      }
     },
-    [activeChord, playString, playStrum]
+    [activeChord, playString, playStrum, playMutedStrum]
   );
 
   // Hand tracking hook (Google MediaPipe HandLandmarker, active inside AR Simulator)
@@ -253,6 +318,7 @@ export default function App() {
       onStrum: handleHandStrum,
       stringPositions,
       strumZone,
+      handedness: initialSettings?.handedness || 'right',
       sensitivity,
       debugMode,
     }
@@ -304,33 +370,14 @@ export default function App() {
     };
   }, [isPlaying, bpm, activeLesson, handleSelectChord]);
 
-  // ── Auto-Chord Detection from Left Fretting Hand ────────────────────────────
-  const lastFretRef = useRef(null);
-  const fretDebounceTimerRef = useRef(null);
-
+  // ── Optional Free-Follow Mode (when Auto-Fret toggle is enabled in toolbar) ──
   useEffect(() => {
     if (!autoChordEnabled) return;
-    const hoveredFret = handData?.frettingHand?.hoveredFret;
-    if (!hoveredFret || hoveredFret === lastFretRef.current) return;
-
-    clearTimeout(fretDebounceTimerRef.current);
-    fretDebounceTimerRef.current = setTimeout(() => {
-      lastFretRef.current = hoveredFret;
-      const fretChordMap = {
-        1: 'C',
-        2: 'D',
-        3: 'G',
-        4: 'Em',
-        5: 'Am',
-      };
-      const targetChord = fretChordMap[hoveredFret];
-      if (targetChord && targetChord !== activeChordId) {
-        handleSelectChord(targetChord);
-      }
-    }, 300);
-
-    return () => clearTimeout(fretDebounceTimerRef.current);
-  }, [handData?.frettingHand?.hoveredFret, autoChordEnabled, activeChordId, handleSelectChord]);
+    const detectedId = handData?.detectedChord?.id;
+    if (detectedId && detectedId !== activeChordId) {
+      handleSelectChord(detectedId);
+    }
+  }, [handData?.detectedChord?.id, autoChordEnabled, activeChordId, handleSelectChord]);
 
   // ── Instrument Switching ────────────────────────────────────────────────────
   const handleInstrumentChange = useCallback(
@@ -414,21 +461,36 @@ export default function App() {
   // ── 0. Render Webpage / Landing Page ───────────────────────────────────────
   if (viewMode === 'landing') {
     return (
-      <LandingPage
-        onLaunchSimulator={handleLaunchSimulator}
-        onDirectStrum={(dir, vel, chordId) => {
-          initAudio();
-          handleDirectStrum(dir, vel, chordId);
-        }}
-        chords={chords}
-        activeChordId={activeChordId}
-        onSelectChord={handleSelectChord}
-        activeInstrument={instrumentId}
-        theme={theme}
-        onThemeToggle={handleToggleTheme}
-        colorBlindMode={colorBlindMode}
-        onColorBlindCycle={handleCycleColorBlindMode}
-      />
+      <>
+        <LandingPage
+          onLaunchSimulator={handleLaunchSimulator}
+          onDirectStrum={async (dir, vel, chordId) => {
+            await initAudio();
+            if (chordId === 'MUTED') {
+              playMutedStrum(dir || 'down', vel || 0.8);
+            } else {
+              handleDirectStrum(dir, vel, chordId);
+            }
+          }}
+          chords={chords}
+          activeChordId={activeChordId}
+          onSelectChord={handleSelectChord}
+          activeInstrument={instrumentId}
+          theme={theme}
+          onThemeToggle={handleToggleTheme}
+          colorBlindMode={colorBlindMode}
+          onColorBlindCycle={handleCycleColorBlindMode}
+          onColorBlindSelect={handleColorBlindModeChange}
+        />
+        <InstallPWABanner
+          showInstallBanner={showInstallBanner}
+          canInstallNatively={canInstallNatively}
+          isIOS={isIOS}
+          onInstall={promptInstall}
+          onDismiss={dismissPrompt}
+          inSimulator={false}
+        />
+      </>
     );
   }
 
@@ -466,9 +528,9 @@ export default function App() {
         />
       </div>
 
-      {/* 2. Top Bar: ChordSelector (center) & QuickActions (right) */}
-      <header className="absolute top-3 inset-x-4 flex items-start justify-between z-30 pointer-events-none">
-        <div className="flex-1 max-w-xl pointer-events-auto mx-auto">
+      {/* 2. Top Bar: ChordSelector (truly centered) & QuickActions (top-right slide drawer) */}
+      <header className="pointer-events-none">
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 pointer-events-auto w-[min(calc(100vw-16rem),34rem)] min-w-[260px]">
           <ChordSelector
             chords={chords}
             activeChordId={activeChordId}
@@ -477,7 +539,8 @@ export default function App() {
           />
         </div>
 
-        <div className="pointer-events-auto ml-2">
+        <div className="absolute top-3 right-4 z-40 flex items-start gap-2 pointer-events-auto">
+          <Toolbar activeTab={activeTab} onTabChange={handleTabChange} />
           <QuickActions
             isCameraOn={isCameraOn}
             onCameraToggle={toggleCamera}
@@ -501,12 +564,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* 3. Left Floating Vertical Toolbar */}
-      <div className="absolute left-4 top-1/2 -translate-y-1/2 z-30">
-        <Toolbar activeTab={activeTab} onTabChange={handleTabChange} />
-      </div>
-
-      {/* 4. Bottom Row: Contextual Instruction, Transport Controls, Feedback & Chord Diagram */}
+      {/* 3. Bottom Row: Contextual Instruction, Transport Controls, Feedback & Chord Diagram */}
       <footer className="absolute bottom-3 inset-x-4 flex items-end justify-between z-30 pointer-events-none">
         {/* Bottom Left: Instruction Card */}
         <div className="pointer-events-auto">
@@ -544,7 +602,7 @@ export default function App() {
           <FeedbackBadge
             lastStrum={lastStrumFeedback}
             targetChord={activeChord}
-            isCorrect={true}
+            isCorrect={lastStrumFeedback?.isCorrect ?? true}
             streak={streak}
             colorBlindMode={colorBlindMode}
             theme={theme}
@@ -667,6 +725,15 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <InstallPWABanner
+        showInstallBanner={false}
+        canInstallNatively={canInstallNatively}
+        isIOS={isIOS}
+        onInstall={promptInstall}
+        onDismiss={dismissPrompt}
+        inSimulator={true}
+      />
     </div>
   );
 }

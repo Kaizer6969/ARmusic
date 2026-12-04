@@ -15,6 +15,7 @@ const BASS_TUNING_STANDARD = ['E1', 'A1', 'D2', 'G2'];
 // requested that isn't there (no 404s). Instruments without samples use the synth voices.
 const SAMPLES_BASE_URL = '/samples/';
 const SAMPLE_MANIFEST_URL = '/samples/manifest.json';
+const ACOUSTIC_SAMPLE_FILES = ['E2.mp3', 'A2.mp3', 'D3.mp3', 'G3.mp3', 'B3.mp3', 'E4.mp3'];
 // How long a sampled note rings before its release starts (seconds)
 const SAMPLE_SUSTAIN_S = 2.5;
 // Electric/bass MonoSynth note length so notes release instead of sustaining forever
@@ -44,6 +45,13 @@ class AudioEngine {
     // Sample support: manifest + decoded buffers cached per instrument id
     this._sampleManifest = null;
     this._sampleBuffers = new Map(); // instrumentId -> Tone.ToneAudioBuffers | 'failed'
+    this._loggedSampleHint = false;
+
+    // Percussive muted string-slap ("chk") nodes
+    this._muteNoise = null;
+    this._muteFilter = null;
+    this._muteClick = null;
+    this._muteGain = null;
   }
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
@@ -83,6 +91,37 @@ class AudioEngine {
     this._masterCompressor.connect(this._masterGain);
     this._masterGain.connect(Tone.getDestination());
 
+    // Percussive fret-muted string rake ("chk") chain
+    this._muteGain = new Tone.Gain(0.55);
+    this._muteFilter = new Tone.Filter({
+      type: 'bandpass',
+      frequency: 1350,
+      Q: 2.2,
+    });
+    this._muteNoise = new Tone.NoiseSynth({
+      noise: { type: 'pink' },
+      envelope: {
+        attack: 0.001,
+        decay: 0.042,
+        sustain: 0,
+        release: 0.018,
+      },
+    });
+    this._muteClick = new Tone.MembraneSynth({
+      pitchDecay: 0.012,
+      octaves: 1.8,
+      envelope: {
+        attack: 0.001,
+        decay: 0.032,
+        sustain: 0,
+        release: 0.015,
+      },
+    });
+    this._muteNoise.connect(this._muteFilter);
+    this._muteFilter.connect(this._muteGain);
+    this._muteClick.connect(this._muteGain);
+    this._muteGain.connect(this._masterCompressor);
+
     this._ready = true;
 
     // Fire-and-forget: synth voices work immediately; samples attach once decoded.
@@ -97,6 +136,14 @@ class AudioEngine {
   dispose() {
     this._disposeCurrentInstrument();
     this._disposeEffects();
+
+    for (const node of [this._muteNoise, this._muteClick, this._muteFilter, this._muteGain]) {
+      if (node) node.dispose();
+    }
+    this._muteNoise = null;
+    this._muteClick = null;
+    this._muteFilter = null;
+    this._muteGain = null;
 
     if (this._masterCompressor) {
       this._masterCompressor.dispose();
@@ -202,14 +249,20 @@ class AudioEngine {
   }
 
   /**
-   * Strum across strings with a realistic delay, scheduled on the audio clock
-   * (sample-accurate, unlike setTimeout).
+   * Strum across strings with velocity-adaptive acoustic stagger (15ms–25ms),
+   * scheduled sample-accurately on the audio clock.
+   * Down-strum plays low-to-high (E2 → E4); up-strum plays high-to-low (E4 → E2).
    * @param {string[]} notes        Array of note names (one per string, null = muted)
    * @param {'down'|'up'} direction 'down' = low→high, 'up' = high→low
    * @param {number}  velocity      0 – 1
-   * @param {number}  strumDelay    ms between each string trigger (default 30)
+   * @param {number|null} [strumDelay=null] ms between strings; defaults to 15–25ms by velocity
    */
-  playStrum(notes, direction = 'down', velocity = 0.8, strumDelay = 30) {
+  playStrum(notes, direction = 'down', velocity = 0.8, strumDelay = null) {
+    const clampedVel = Math.max(0, Math.min(1, velocity));
+    const effectiveDelay = typeof strumDelay === 'number'
+      ? strumDelay
+      : 25 - clampedVel * 10; // 15ms (fast sweep) to 25ms (gentle sweep)
+
     const indices = direction === 'up'
       ? Array.from({ length: notes.length }, (_, i) => notes.length - 1 - i)
       : Array.from({ length: notes.length }, (_, i) => i);
@@ -219,9 +272,43 @@ class AudioEngine {
     indices.forEach((stringIndex) => {
       const note = notes[stringIndex];
       if (!note) return;
-      this.playString(stringIndex, note, velocity, start + (step * strumDelay) / 1000);
+      // Slight human micro-accent on the leading string of the stroke
+      const stringVel = step === 0 ? Math.min(1, clampedVel * 1.06) : clampedVel * 0.96;
+      this.playString(stringIndex, note, stringVel, start + (step * effectiveDelay) / 1000);
       step++;
     });
+  }
+
+  /**
+   * Play a muted / percussive acoustic string-slap ("chk") when strumming
+   * with a closed fist or no fretting chord held.
+   * @param {'down'|'up'} direction
+   * @param {number} velocity 0 – 1
+   */
+  playMutedStrum(direction = 'down', velocity = 0.75) {
+    if (!this._ready || !this._muteNoise || !this._muteClick) return;
+    const vel = Math.max(0.25, Math.min(1, velocity));
+    const now = Tone.now();
+
+    try {
+      // Silence any ringing open strings like palm/left-hand muting on a real guitar
+      for (const s of this._strings) {
+        if (s.sampler && typeof s.sampler.releaseAll === 'function') {
+          s.sampler.releaseAll(now);
+        }
+        s.gain.gain.rampTo(0.08, 0.025);
+      }
+
+      // Shift bandpass center slightly higher on up-strums (treble strings first)
+      this._muteFilter.frequency.setValueAtTime(direction === 'up' ? 1680 : 1220, now);
+      this._muteGain.gain.setValueAtTime(0.35 + vel * 0.45, now);
+
+      // Tight percussive string-rake burst + subtle woody soundboard tap
+      this._muteNoise.triggerAttackRelease(0.038, now, vel);
+      this._muteClick.triggerAttackRelease(direction === 'up' ? 'G2' : 'D2', 0.025, now + 0.006, vel * 0.55);
+    } catch (err) {
+      console.warn('AudioEngine: failed to play muted strum:', err);
+    }
   }
 
   /**
@@ -357,9 +444,22 @@ class AudioEngine {
       const json = await res.json();
       this._sampleManifest = json && typeof json === 'object' ? json : {};
     } catch (err) {
-      console.info('AudioEngine: no sample manifest, using synth voices.', err?.message || err);
       this._sampleManifest = {};
     }
+
+    const acousticSpec = this._getSampleSpec('acoustic');
+    if (!acousticSpec && !this._loggedSampleHint) {
+      this._loggedSampleHint = true;
+      const missingList =
+        this._sampleManifest?.missingAcousticSamples?.length > 0
+          ? this._sampleManifest.missingAcousticSamples.join(', ')
+          : ACOUSTIC_SAMPLE_FILES.join(', ');
+      console.info(
+        `[ARmonize Audio] Using warm Tone.PluckSynth + Body Resonance EQ acoustic fallback. ` +
+          `To enable real Tone.Sampler acoustic guitar recordings, add these files to public/samples/acoustic/: ${missingList}`
+      );
+    }
+
     if (this._currentInstrumentId) {
       this._attachSamples(this._currentInstrumentId);
     }
@@ -393,8 +493,13 @@ class AudioEngine {
       if (Object.keys(urls).length === 0) return;
       for (const s of this._strings) {
         if (s.sampler) continue;
-        // Tone.Sampler is polyphonic, so repeated hits on one string can overlap naturally
-        s.sampler = new Tone.Sampler({ urls, release: 0.8 }).connect(s.gain);
+        // Tone.Sampler is polyphonic, pitch-shifting across strings & frets cleanly
+        s.sampler = new Tone.Sampler({ urls, release: 1.1 }).connect(s.gain);
+      }
+      if (instrumentId === 'acoustic') {
+        console.info(
+          `[ARmonize Audio] Loaded Tone.Sampler real acoustic samples from /samples/acoustic/ (${Object.keys(urls).join(', ')})`
+        );
       }
     };
 
@@ -468,46 +573,53 @@ class AudioEngine {
     this._tuning = [...TUNING_PRESETS.standard];
     this._strings = [];
 
-    // ► SWAP POINT: Replace PluckSynth with Tone.Sampler loaded from
-    //   real acoustic guitar .mp3/.wav samples to upgrade sound fidelity.
+    // Warm progressive string voices (wound phosphor-bronze bass -> bright plain steel treble).
+    // Automatically upgraded per-string to Tone.Sampler when /samples/acoustic/{E2..E4}.mp3 exist.
+    const stringDampening = [3200, 3500, 3800, 4200, 4600, 5000];
+    const stringResonance = [0.968, 0.965, 0.962, 0.958, 0.954, 0.950];
+
     for (let i = 0; i < 6; i++) {
       const synth = new Tone.PluckSynth({
-        attackNoise: 2,
-        dampening: 4000,
-        resonance: 0.95,
-        release: 1.2,
+        attackNoise: i < 3 ? 1.5 : 1.1,
+        dampening: stringDampening[i],
+        resonance: stringResonance[i],
+        release: 1.5,
       });
       this._strings.push(this._makeStringVoice(synth));
     }
 
-    // Effects chain: Reverb -> Chorus
-    const reverb = new Tone.Reverb({ decay: 1.5, wet: 0.2 });
-    reverb.roomSize = undefined; // PlateReverb uses 'decay'; see note below
-    // Tone.Reverb exposes `decay` (seconds) rather than `roomSize`.
-    // We set decay to approximate a 0.3-sized room.
-    reverb.set({ decay: 1.5, preDelay: 0.01, wet: 0.2 });
+    // Dreadnought spruce body resonance EQ + light studio room reverb + subtle chorus
+    const bodyEQ = new Tone.EQ3({
+      low: 2.8,
+      mid: 1.3,
+      high: -0.8,
+      lowFrequency: 185,
+      highFrequency: 3600,
+    });
+
+    const reverb = new Tone.Reverb({ decay: 1.45, preDelay: 0.012, wet: 0.22 });
 
     const chorus = new Tone.Chorus({
-      frequency: 1.5,
-      delayTime: 3.5,
-      depth: 0.15,
-      wet: 0.15,
+      frequency: 1.4,
+      delayTime: 3.2,
+      depth: 0.12,
+      wet: 0.10,
     }).start();
 
     // Register as pedal effects
     this._effects.set('reverb', {
       node: reverb,
       enabled: true,
-      params: { roomSize: 0.3, wet: 0.2 },
+      params: { roomSize: 0.3, wet: 0.22 },
     });
     this._effects.set('chorus', {
       node: chorus,
       enabled: true,
-      params: { frequency: 1.5, delayTime: 3.5, depth: 0.15, wet: 0.15 },
+      params: { frequency: 1.4, delayTime: 3.2, depth: 0.12, wet: 0.10 },
     });
 
     const gains = this._strings.map((s) => s.gain);
-    this._chainToMaster(gains, [reverb, chorus]);
+    this._chainToMaster(gains, [bodyEQ, reverb, chorus]);
   }
 
   // ── Electric Guitar ────────────────────────────────────────────────────────

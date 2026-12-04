@@ -56,9 +56,15 @@ export function useAudio() {
     }
   }, []);
 
-  const playStrum = useCallback((notes, direction = 'down', velocity = 0.8, strumDelay = 25) => {
+  const playStrum = useCallback((notes, direction = 'down', velocity = 0.8, strumDelay = null) => {
     if (audioEngine.isReady) {
       audioEngine.playStrum(notes, direction, velocity, strumDelay);
+    }
+  }, []);
+
+  const playMutedStrum = useCallback((direction = 'down', velocity = 0.75) => {
+    if (audioEngine.isReady) {
+      audioEngine.playMutedStrum(direction, velocity);
     }
   }, []);
 
@@ -111,6 +117,7 @@ export function useAudio() {
     setVolume,
     playString,
     playStrum,
+    playMutedStrum,
     muteAll,
     setEffect,
     toggleEffect,

@@ -29,7 +29,17 @@ export function FeedbackBadge({
 
   const direction = lastStrum?.direction || 'down';
   const velocity = lastStrum?.velocity || 0.8;
-  const isPerfect = velocity > 0.85;
+  const isMuted = Boolean(lastStrum?.isMuted);
+  const playedChordName = lastStrum?.playedChordName || null;
+  const isPerfect = isCorrect && !isMuted && velocity > 0.85;
+
+  const badgeLabel = isMuted
+    ? 'Muted Strum ("chk")'
+    : isCorrect
+      ? (playedChordName ? `Correct! • ${playedChordName}` : 'Correct!')
+      : (playedChordName && targetChord?.id
+          ? `Played ${lastStrum.playedChordId} • Try ${targetChord.id}`
+          : 'Keep Going!');
 
   return (
     <div
@@ -41,20 +51,22 @@ export function FeedbackBadge({
       <div
         className="flex items-center justify-center w-8 h-8 rounded-full shadow-md"
         style={{
-          backgroundColor: isPerfect
-            ? palette.perfectHex
-            : isCorrect
-              ? palette.successHex
-              : palette.primaryHex,
+          backgroundColor: isMuted
+            ? palette.muteHex
+            : isPerfect
+              ? palette.perfectHex
+              : isCorrect
+                ? palette.successHex
+                : palette.primaryHex,
           color: '#000000',
         }}
       >
         {isPerfect ? (
           <Star className="w-4 h-4 fill-current" aria-hidden="true" />
-        ) : isCorrect ? (
+        ) : isCorrect && !isMuted ? (
           <Check className="w-4 h-4 stroke-[3]" aria-hidden="true" />
         ) : (
-          <span className="text-xs font-bold">!</span>
+          <span className="text-xs font-bold">{isMuted ? '×' : '!'}</span>
         )}
       </div>
 
@@ -64,11 +76,11 @@ export function FeedbackBadge({
           className="text-xs font-bold tracking-wide uppercase"
           style={{
             color: isLight
-              ? (isPerfect ? '#B45309' : isCorrect ? '#047857' : palette.primaryHex)
-              : (isPerfect ? palette.perfectHex : isCorrect ? palette.successHex : palette.primaryHex),
+              ? (isMuted ? '#B91C1C' : isPerfect ? '#B45309' : isCorrect ? '#047857' : palette.primaryHex)
+              : (isMuted ? palette.muteHex : isPerfect ? palette.perfectHex : isCorrect ? palette.successHex : palette.primaryHex),
           }}
         >
-          {isPerfect ? 'Perfect Strum!' : isCorrect ? 'Great Strum!' : 'Keep Going!'}
+          {badgeLabel}
         </span>
         <div className="flex items-center gap-2 text-[10px] text-zinc-400">
           <span className="flex items-center gap-0.5">
