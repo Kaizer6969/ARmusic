@@ -25,15 +25,17 @@ export function useCamera(options = {}) {
   // Keep ref in sync so callbacks always read the latest device id
   activeCameraIdRef.current = activeCameraId;
 
-  // Enumerate video input devices
-  const updateCameraList = useCallback(async () => {
+  // Enumerate video input devices, preferring the front/selfie camera on mobile
+  const updateCameraList = useCallback(async (activeStream = null) => {
     try {
       if (!navigator.mediaDevices?.enumerateDevices) return;
       const devices = await navigator.mediaDevices.enumerateDevices();
       const videoDevices = devices.filter((d) => d.kind === 'videoinput');
       setAvailableCameras(videoDevices);
       if (videoDevices.length > 0 && !activeCameraIdRef.current) {
-        setActiveCameraId(videoDevices[0].deviceId);
+        const trackDeviceId = activeStream?.getVideoTracks?.()[0]?.getSettings?.()?.deviceId;
+        const frontCam = videoDevices.find((d) => /front|user|selfie|facetime/i.test(d.label || ''));
+        setActiveCameraId(trackDeviceId || frontCam?.deviceId || videoDevices[0].deviceId);
       }
     } catch (err) {
       console.warn('Failed to enumerate media devices:', err);
@@ -73,9 +75,9 @@ export function useCamera(options = {}) {
         video: {
           ...(size
             ? {
-                width: { ideal: size.width, max: size.width },
-                height: { ideal: size.height, max: size.height },
-              }
+              width: { ideal: size.width },
+              height: { ideal: size.height },
+            }
             : {}),
           frameRate: { ideal: 30 },
           facingMode: devId ? undefined : 'user',
@@ -120,7 +122,7 @@ export function useCamera(options = {}) {
         }
 
         setIsCameraOn(true);
-        await updateCameraList();
+        await updateCameraList(newStream);
       } catch (err) {
         console.error('Camera stream error:', err);
         const msg =

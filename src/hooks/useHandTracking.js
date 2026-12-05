@@ -157,14 +157,15 @@ export function useHandTracking(videoRef, options = {}) {
         setIsTracking(true);
         setTrackingStatus('active');
 
-        // MediaPipe inference loop: run once per *new* decoded camera frame (no fixed 30fps
-        // throttle that could skip frames and drop fast strum crossings; no duplicate
-        // processing of the same frame that would corrupt frame-to-frame finger deltas).
-        let lastVideoTime = -1;
+        // Mobile-safe inference loop:
+        // Prefer requestVideoFrameCallback when available (fires reliably on every live camera
+        // frame on iOS Safari & Android Chrome even when video.currentTime stays 0), and fall back
+        // to 30fps requestAnimationFrame on older browsers.
+        let vfcHandle = null;
+        let vfcVideo = null;
+        let lastFallbackRun = 0;
 
-        const loop = () => {
-          if (!isMounted) return;
-
+        const runInference = (nowMs, force = false) => {
           const video = videoRef?.current;
           if (
             video &&
@@ -172,21 +173,53 @@ export function useHandTracking(videoRef, options = {}) {
             video.videoWidth > 0 &&
             !video.paused &&
             !video.ended &&
-            service &&
-            video.currentTime !== lastVideoTime
+            service
           ) {
-            lastVideoTime = video.currentTime;
             try {
-              service.processFrame(video, performance.now());
+              service.processFrame(video, nowMs, force);
+              const currentEngine = service.getEngineInfo();
+              setDelegate((prev) => (prev !== currentEngine.delegate ? currentEngine.delegate : prev));
             } catch (e) {
               console.warn('MediaPipe frame processing error:', e);
             }
+          }
+        };
+
+        const loop = (nowMs) => {
+          if (!isMounted) return;
+          const video = videoRef?.current;
+
+          if (video && typeof video.requestVideoFrameCallback === 'function') {
+            vfcVideo = video;
+            vfcHandle = video.requestVideoFrameCallback((frameTime) => {
+              if (!isMounted) return;
+              runInference(frameTime || performance.now(), true);
+              loop(performance.now());
+            });
+            return;
+          }
+
+          if (nowMs - lastFallbackRun >= 33) {
+            lastFallbackRun = nowMs;
+            runInference(nowMs, true);
           }
 
           rafIdRef.current = requestAnimationFrame(loop);
         };
 
         rafIdRef.current = requestAnimationFrame(loop);
+
+        const prevDestroy = service.destroy.bind(service);
+        service.destroy = () => {
+          if (vfcHandle !== null && vfcVideo && typeof vfcVideo.cancelVideoFrameCallback === 'function') {
+            try {
+              vfcVideo.cancelVideoFrameCallback(vfcHandle);
+            } catch {
+              /* ignore */
+            }
+          }
+          prevDestroy();
+        };
       } catch (err) {
         console.error('Failed to initialize Google MediaPipe HandLandmarker:', err);
         if (isMounted) {

@@ -1,0 +1,10 @@
+# Default owner for all web, core, config, and workflow files
+* @Kaizer6969
+
+# Mobile-scoped paths
+# Replace @MOBILE_DEV_USERNAME (or append your mobile dev's GitHub @username) when ready:
+/src/mobile/ @Kaizer6969
+/public/icons/ @Kaizer6969
+/android/ @Kaizer6969
+/ios/ @Kaizer6969
+/capacitor.config.json @Kaizer6969

@@ -123,8 +123,8 @@ class HandTrackingService {
   constructor(options = {}) {
     const { onStrum, onHandUpdate, strumZone, fretZone, handedness = 'right', debugMode } = options;
 
-    this._onStrum = onStrum || (() => {});
-    this._onHandUpdate = onHandUpdate || (() => {});
+    this._onStrum = onStrum || (() => { });
+    this._onHandUpdate = onHandUpdate || (() => { });
     this._strumZone = { ...DEFAULT_STRUM_ZONE, ...strumZone };
     this._fretZone = { ...DEFAULT_FRET_ZONE, ...fretZone };
     this._handedness = handedness === 'left' ? 'left' : 'right';
@@ -152,10 +152,30 @@ class HandTrackingService {
     this._chordBuffer = [];
     this._stabilizedChord = { ...MUTED_CHORD_SIGN };
 
-    // Monotonic MediaPipe VIDEO-mode timestamp & frame dedup state
+    // Monotonic MediaPipe VIDEO-mode timestamp & runtime GPU->CPU recovery
     this._lastDetectTimestamp = 0;
     this._lastVideoTime = -1;
     this._lastResults = null;
+    this._vision = null;
+    this._modelAssetPath = null;
+    this._gpuRuntimeErrors = 0;
+    this._switchingDelegate = false;
+  }
+
+  _isMobileBrowser() {
+    if (typeof navigator === 'undefined') return false;
+    return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+  }
+
+  _buildBaseOptions() {
+    const conf = this._isMobileBrowser() ? 0.35 : 0.45;
+    return {
+      runningMode: "VIDEO",
+      numHands: 2,
+      minHandDetectionConfidence: conf,
+      minHandPresenceConfidence: conf,
+      minTrackingConfidence: conf,
+    };
   }
 
   async init() {
@@ -181,13 +201,9 @@ class HandTrackingService {
       this._modelSource = "cdn";
     }
 
-    const baseOptions = {
-      runningMode: "VIDEO",
-      numHands: 2,
-      minHandDetectionConfidence: 0.45,
-      minHandPresenceConfidence: 0.45,
-      minTrackingConfidence: 0.45,
-    };
+    this._vision = vision;
+    this._modelAssetPath = modelAssetPath;
+    const baseOptions = this._buildBaseOptions();
 
     // Try GPU WebGL delegate first; fallback automatically to CPU XNNPACK delegate
     try {
@@ -213,6 +229,32 @@ class HandTrackingService {
 
     this._lastDetectTimestamp = 0;
     this._lastVideoTime = -1;
+    this._gpuRuntimeErrors = 0;
+  }
+
+  async _fallbackToCpuRuntime() {
+    if (this._switchingDelegate || this._delegate === "CPU" || !this._vision || !this._modelAssetPath) {
+      return;
+    }
+    this._switchingDelegate = true;
+    try {
+      console.warn("MediaPipe GPU failed at runtime (common on mobile WebGL); switching to CPU delegate.");
+      const prev = this._handLandmarker;
+      const baseOptions = this._buildBaseOptions();
+      this._handLandmarker = await HandLandmarker.createFromOptions(this._vision, {
+        ...baseOptions,
+        baseOptions: {
+          modelAssetPath: this._modelAssetPath,
+          delegate: "CPU",
+        },
+      });
+      this._delegate = "CPU";
+      if (prev) prev.close();
+    } catch (err) {
+      console.error("Failed CPU delegate fallback:", err);
+    } finally {
+      this._switchingDelegate = false;
+    }
   }
 
   getEngineInfo() {
@@ -223,28 +265,45 @@ class HandTrackingService {
     };
   }
 
-  detectHands(videoElement, timestamp) {
+  detectHands(videoElement, timestamp, forceProcess = false) {
     if (!this._handLandmarker) {
       throw new Error("HandTrackingService not initialized – call init() first");
     }
 
-    // Skip redundant MediaPipe inference if webcam hasn't decoded a new video frame yet
+    // Only skip duplicate frames when currentTime is actively advancing (> 0);
+    // on iOS Safari / some mobile streams currentTime stays 0 or stalls.
+    const ct = videoElement.currentTime;
     if (
+      !forceProcess &&
       this._lastResults &&
-      typeof videoElement.currentTime === "number" &&
-      videoElement.currentTime === this._lastVideoTime
+      typeof ct === "number" &&
+      ct > 0 &&
+      ct === this._lastVideoTime
     ) {
       return this._lastResults;
     }
-    this._lastVideoTime = videoElement.currentTime;
+    if (typeof ct === "number") {
+      this._lastVideoTime = ct;
+    }
 
     // MediaPipe VIDEO mode requires strictly monotonically increasing integer ms timestamps
     const intTs = Math.max(this._lastDetectTimestamp + 1, Math.round(timestamp));
     this._lastDetectTimestamp = intTs;
 
-    const results = this._handLandmarker.detectForVideo(videoElement, intTs);
-    this._lastResults = results;
-    return results;
+    try {
+      const results = this._handLandmarker.detectForVideo(videoElement, intTs);
+      this._gpuRuntimeErrors = 0;
+      this._lastResults = results;
+      return results;
+    } catch (err) {
+      if (this._delegate === "GPU") {
+        this._gpuRuntimeErrors += 1;
+        if (this._gpuRuntimeErrors >= 3) {
+          this._fallbackToCpuRuntime();
+        }
+      }
+      throw err;
+    }
   }
 
   destroy() {
@@ -406,12 +465,12 @@ class HandTrackingService {
 
   // ── Main Per-Frame Dual Hand Processing ───────────────────────────────────
 
-  processFrame(videoElement, timestamp) {
+  processFrame(videoElement, timestamp, forceProcess = false) {
     if (!videoElement || videoElement.videoWidth === 0 || videoElement.videoHeight === 0) {
       return null;
     }
 
-    const results = this.detectHands(videoElement, timestamp);
+    const results = this.detectHands(videoElement, timestamp, forceProcess);
 
     if (!results || !results.landmarks || results.landmarks.length === 0) {
       this._strumHistory = [];

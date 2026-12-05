@@ -25,3 +25,6 @@ Thumbs.db
 .agents/
 aas.bat
 aas.ps1
+
+.vercel
+.env*

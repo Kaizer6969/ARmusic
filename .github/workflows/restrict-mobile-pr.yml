@@ -1,0 +1,65 @@
+name: Restrict Mobile PR Paths
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  check-mobile-paths:
+    name: Check Mobile-Only PR Paths
+    runs-on: ubuntu-latest
+    steps:
+      - name: Allow repository owner full access
+        if: github.event.pull_request.user.login == 'Kaizer6969'
+        run: |
+          echo "PR author is @Kaizer6969 (repo owner). Skipping mobile-only path restriction."
+
+      - name: Checkout repository
+        if: github.event.pull_request.user.login != 'Kaizer6969'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify only mobile-scoped paths were modified
+        if: github.event.pull_request.user.login != 'Kaizer6969'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch origin "$BASE_REF" --depth=1 || git fetch origin "$BASE_REF"
+          CHANGED_FILES=$(git diff --name-only "origin/$BASE_REF...HEAD")
+
+          if [ -z "$CHANGED_FILES" ]; then
+            echo "No changed files detected."
+            exit 0
+          fi
+
+          DISALLOWED=""
+          while IFS= read -r file; do
+            if ! echo "$file" | grep -Eq '^(src/mobile/|android/|ios/|public/icons/|capacitor\.config\.json$)'; then
+              DISALLOWED="${DISALLOWED}\n  - ${file}"
+            fi
+          done <<< "$CHANGED_FILES"
+
+          if [ -n "$DISALLOWED" ]; then
+            echo "::error::This PR modifies files outside the allowed mobile paths."
+            echo -e "Disallowed file(s):$DISALLOWED"
+            echo ""
+            echo "Allowed paths for mobile PRs:"
+            echo "  - src/mobile/"
+            echo "  - public/icons/"
+            echo "  - android/"
+            echo "  - ios/"
+            echo "  - capacitor.config.json"
+            exit 1
+          fi
+
+          echo "All modified files are within allowed mobile paths."

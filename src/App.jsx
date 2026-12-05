@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useCamera } from './hooks/useCamera';
 import { useHandTracking } from './hooks/useHandTracking';
 import { useAudio } from './hooks/useAudio';
-import { usePWAInstall } from './hooks/usePWAInstall';
+import { usePWAInstall } from './mobile/usePWAInstall';
 
 import ARView from './components/ARView';
 import Toolbar from './components/Toolbar';
@@ -19,7 +19,7 @@ import TuningPanel from './components/TuningPanel';
 import StrumZoneCalibrator from './components/StrumZoneCalibrator';
 import PlayingGuideModal from './components/PlayingGuideModal';
 import LandingPage from './components/LandingPage';
-import InstallPWABanner from './components/InstallPWABanner';
+import InstallPWABanner from './mobile/InstallPWABanner';
 
 import chords, { getChordById } from './data/chords';
 import lessons from './data/lessons';
