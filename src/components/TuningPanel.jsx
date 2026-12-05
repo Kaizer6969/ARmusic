@@ -1,5 +1,5 @@
 import React from 'react';
-import { Music, RotateCcw, X, Plus, Minus } from 'lucide-react';
+import { Music, RotateCcw, X, Plus, Minus, Volume2 } from 'lucide-react';
 
 const PRESETS = [
   { id: 'standard', name: 'Standard (E A D G B E)' },
@@ -14,6 +14,7 @@ export function TuningPanel({
   tuning = [],
   onTuningChange,
   onPresetSelect,
+  onTestString,
   instrument,
   className = '',
 }) {
@@ -30,8 +31,13 @@ export function TuningPanel({
     'C5', 'D5', 'E5',
   ];
 
+  // Normalize flat preset spellings (Eb2 -> D#2) so semitone shifting works smoothly
+  const normalizeNote = (n) => ({
+    Db: 'C#', Eb: 'D#', Gb: 'F#', Ab: 'G#', Bb: 'A#',
+  }[n?.slice(0, 2)] ? `${{ Db: 'C#', Eb: 'D#', Gb: 'F#', Ab: 'G#', Bb: 'A#' }[n.slice(0, 2)]}${n.slice(2)}` : n);
+
   const shiftNote = (currentNote, delta) => {
-    const idx = notesList.indexOf(currentNote);
+    const idx = notesList.indexOf(normalizeNote(currentNote));
     if (idx === -1) return currentNote;
     const newIdx = Math.max(0, Math.min(notesList.length - 1, idx + delta));
     return notesList[newIdx];
@@ -39,8 +45,18 @@ export function TuningPanel({
 
   const handleTuneString = (sIdx, delta) => {
     const newTuning = [...tuning];
-    newTuning[sIdx] = shiftNote(newTuning[sIdx], delta);
+    const nextNote = shiftNote(newTuning[sIdx], delta);
+    newTuning[sIdx] = nextNote;
     if (onTuningChange) onTuningChange(newTuning);
+    if (onTestString) onTestString(sIdx, nextNote);
+  };
+
+  const handleResetStandard = () => {
+    if (isBass) {
+      if (onTuningChange) onTuningChange(['E1', 'A1', 'D2', 'G2']);
+    } else if (onPresetSelect) {
+      onPresetSelect('standard');
+    }
   };
 
   return (
@@ -55,12 +71,24 @@ export function TuningPanel({
             {instrument?.name || 'Guitar'} Tuning
           </h3>
         </div>
-        <button
-          onClick={onClose}
-          className="text-zinc-400 hover:text-white p-1 rounded transition-colors"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleResetStandard}
+            title="Reset to Standard Tuning"
+            className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-white/5 hover:bg-white/15 text-zinc-300 transition-colors"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>Reset</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-zinc-400 hover:text-white p-1 rounded transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* String Tuning Pegs */}
@@ -92,11 +120,23 @@ export function TuningPanel({
               </span>
 
               <button
+                type="button"
                 onClick={() => handleTuneString(idx, 1)}
                 className="p-1 rounded bg-white/10 hover:bg-white/20 text-zinc-300 transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>
+
+              {onTestString && (
+                <button
+                  type="button"
+                  onClick={() => onTestString(idx, note)}
+                  title={`Pluck String ${idx + 1} (${note})`}
+                  className="p-1.5 rounded bg-white/10 hover:bg-crimson text-zinc-300 hover:text-white transition-colors ml-1"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           </div>
         ))}
@@ -121,6 +161,10 @@ export function TuningPanel({
           </div>
         </div>
       )}
+
+      <p className="mt-3 text-[11px] text-zinc-400 text-center">
+        Chord notes transpose automatically to match your active tuning.
+      </p>
     </div>
   );
 }

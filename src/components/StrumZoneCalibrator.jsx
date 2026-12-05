@@ -9,8 +9,6 @@ export function StrumZoneCalibrator({
   onZoneChange,
   className = '',
 }) {
-  if (!isOpen) return null;
-
   const [localZone, setLocalZone] = useState(zone || DEFAULT_STRUM_ZONE);
   const containerRef = useRef(null);
   const isDraggingRef = useRef(false);
@@ -19,6 +17,8 @@ export function StrumZoneCalibrator({
   React.useEffect(() => {
     if (zone) setLocalZone(zone);
   }, [zone, isOpen]);
+
+  if (!isOpen) return null;
 
   const handlePointerDown = (e) => {
     isDraggingRef.current = true;

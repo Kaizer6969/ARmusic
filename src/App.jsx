@@ -18,6 +18,7 @@ import EffectsPanel from './components/EffectsPanel';
 import TuningPanel from './components/TuningPanel';
 import StrumZoneCalibrator from './components/StrumZoneCalibrator';
 import PlayingGuideModal from './components/PlayingGuideModal';
+import LessonsPanel from './components/LessonsPanel';
 import LandingPage from './components/LandingPage';
 import InstallPWABanner from './mobile/InstallPWABanner';
 
@@ -100,24 +101,32 @@ export default function App() {
   const [showEffects, setShowEffects] = useState(false);
   const [showTuning, setShowTuning] = useState(false);
   const [showCalibrator, setShowCalibrator] = useState(false);
+  const [showLessons, setShowLessons] = useState(false);
   const [debugMode, setDebugMode] = useState(false);
   const [showWelcome, setShowWelcome] = useState(true);
   const [showGuide, setShowGuide] = useState(false);
   const [autoChordEnabled, setAutoChordEnabled] = useState(false);
   const [anchorMode, setAnchorMode] = useState('fixed'); // 'fixed' (locked guitar) | 'dynamic' (follows hands)
+  const [metronomeEnabled, setMetronomeEnabled] = useState(true);
+  const [completedLessons, setCompletedLessons] = useState(initialProgress?.completedLessons || []);
 
   // Feedback & Telemetry
   const [lastStrumFeedback, setLastStrumFeedback] = useState(null);
   const [streak, setStreak] = useState(0);
   const [stringPositions, setStringPositions] = useState([]);
-  const [telemetryStats, setTelemetryStats] = useState({
-    totalStrums: initialProgress?.totalStrums || 0,
-    correctStrums: initialProgress?.totalStrums || 0,
-    bestStreak: 0,
-    currentStreak: 0,
-    avgVelocity: 0.8,
-    sessionDuration: '00:00',
+  const [telemetryStats, setTelemetryStats] = useState(() => {
+    const savedTotal = initialProgress?.totalStrums || 0;
+    const savedAccuracy = typeof initialProgress?.accuracy === 'number' ? initialProgress.accuracy : 100;
+    return {
+      totalStrums: savedTotal,
+      correctStrums: Math.round(savedTotal * (savedAccuracy / 100)),
+      bestStreak: 0,
+      currentStreak: 0,
+      avgVelocity: 0.8,
+      sessionDuration: '00:00',
+    };
   });
+  const lessonSessionRef = useRef({ total: 0, correct: 0 });
 
   // Timers
   const sessionStartTimeRef = useRef(Date.now());
@@ -160,6 +169,9 @@ export default function App() {
     tuning,
     setTuning,
     loadTuningPreset,
+    transposeChordNote,
+    transposeChordNotes,
+    playMetronomeClick,
   } = useAudio();
 
   const {
@@ -170,12 +182,39 @@ export default function App() {
     dismissPrompt,
   } = usePWAInstall();
 
+  // ── Lesson Completion Helper ────────────────────────────────────────────────
+  const recordLessonStrum = useCallback(
+    (isCorrect) => {
+      lessonSessionRef.current.total += 1;
+      if (isCorrect) lessonSessionRef.current.correct += 1;
+
+      const { total, correct } = lessonSessionRef.current;
+      const accuracyPct = total > 0 ? Math.round((correct / total) * 100) : 0;
+      const minCorrect = activeLesson?.completionCriteria?.minCorrectStrums || 8;
+      const minAccuracy = activeLesson?.completionCriteria?.minAccuracyPercent || 60;
+
+      if (activeLesson?.id && correct >= minCorrect && accuracyPct >= minAccuracy) {
+        setCompletedLessons((prev) => {
+          if (prev.includes(activeLesson.id)) return prev;
+          const next = [...prev, activeLesson.id];
+          dataLayer.saveProgress({
+            ...dataLayer.getProgress(),
+            completedLessons: next,
+            currentLesson: activeLesson.id,
+          });
+          return next;
+        });
+      }
+    },
+    [activeLesson]
+  );
+
   // ── Direct Strum Trigger (Mouse, Touch, Spacebar, Button) ───────────────────
   const handleDirectStrum = useCallback(
     (direction = 'down', velocity = 0.85, chordIdOverride = null) => {
       const targetChord = chordIdOverride ? getChordById(chordIdOverride) || activeChord : activeChord;
       if (!targetChord || !targetChord.strings) return;
-      const activeNotes = targetChord.strings.map((s) => (s.fret !== -1 ? s.note : null));
+      const activeNotes = transposeChordNotes(targetChord.strings);
       playStrum(activeNotes, direction, velocity);
 
       setLastStrumFeedback({
@@ -190,6 +229,7 @@ export default function App() {
         timestamp: performance.now(),
       });
 
+      recordLessonStrum(true);
       setStreak((prev) => {
         const next = prev + 1;
         setTelemetryStats((stats) => ({
@@ -203,7 +243,7 @@ export default function App() {
         return next;
       });
     },
-    [activeChord, playStrum]
+    [activeChord, playStrum, transposeChordNotes, recordLessonStrum]
   );
 
   // ── Hand Tracking Strum Handler (Two-Hand Chord Sign + String-Crossing Strum) ──
@@ -249,13 +289,17 @@ export default function App() {
 
       if (isChordStrum) {
         // Velocity-staggered (15–25ms) acoustic chord strum across unmuted strings
-        const activeNotes = playedChord.strings.map((s) => (s.fret !== -1 ? s.note : null));
+        const activeNotes = transposeChordNotes(playedChord.strings);
         playStrum(activeNotes, direction, velocity);
       } else {
-        // Deliberate single-string pluck on the held chord
+        // Deliberate single-string pluck on the held chord (tuning-transposed)
         const stringObj = playedChord.strings[stringIndex];
-        if (stringObj && stringObj.fret !== -1 && stringObj.note) {
-          playString(stringIndex, stringObj.note, velocity);
+        const transposedNote =
+          stringObj && stringObj.fret !== -1 && stringObj.note
+            ? transposeChordNote(stringIndex, stringObj.note)
+            : null;
+        if (transposedNote) {
+          playString(stringIndex, transposedNote, velocity);
         } else {
           // Crossed a muted string of the held chord -> subtle percussive mute tick
           playMutedStrum(direction, velocity * 0.65);
@@ -263,6 +307,7 @@ export default function App() {
       }
 
       const matchedTarget = Boolean(activeChord && playedChord.id === activeChord.id);
+      recordLessonStrum(matchedTarget);
 
       setLastStrumFeedback({
         stringIndex: stringIndex || 0,
@@ -299,7 +344,7 @@ export default function App() {
         }));
       }
     },
-    [activeChord, playString, playStrum, playMutedStrum]
+    [activeChord, playString, playStrum, playMutedStrum, transposeChordNote, transposeChordNotes, recordLessonStrum]
   );
 
   // Hand tracking hook (Google MediaPipe HandLandmarker, active inside AR Simulator)
@@ -332,6 +377,25 @@ export default function App() {
     []
   );
 
+  // ── Select Guided Lesson ────────────────────────────────────────────────────
+  const handleSelectLesson = useCallback(
+    (lessonIdx) => {
+      const targetLesson = lessons[lessonIdx];
+      if (!targetLesson) return;
+      setCurrentLessonIndex(lessonIdx);
+      setCurrentBeat(0);
+      setIsPlaying(false);
+      lessonSessionRef.current = { total: 0, correct: 0 };
+      const firstChordId = targetLesson.sequence?.[0]?.chordId || targetLesson.chords?.[0];
+      if (firstChordId) setActiveChordId(firstChordId);
+      dataLayer.saveProgress({
+        ...dataLayer.getProgress(),
+        currentLesson: targetLesson.id,
+      });
+    },
+    []
+  );
+
   // ── Session Duration Clock ──────────────────────────────────────────────────
   useEffect(() => {
     const interval = setInterval(() => {
@@ -343,18 +407,27 @@ export default function App() {
     return () => clearInterval(interval);
   }, []);
 
-  // ── Drill Metronome Loop ────────────────────────────────────────────────────
+  // ── Drill Metronome Loop (full lesson sequence + optional metronome click) ──
   useEffect(() => {
     if (!isPlaying) {
       if (drillTimerRef.current) clearInterval(drillTimerRef.current);
       return;
     }
 
+    if (metronomeEnabled) {
+      playMetronomeClick(true);
+    }
+
+    const totalBeats = Math.max(4, (activeLesson?.sequence?.length || 4) * 4);
     const intervalMs = (60 / bpm) * 1000;
     drillTimerRef.current = setInterval(() => {
       setCurrentBeat((prev) => {
-        const nextBeat = (prev + 1) % 16;
-        if (nextBeat % 4 === 0 && activeLesson?.sequence) {
+        const nextBeat = (prev + 1) % totalBeats;
+        const beatInBar = nextBeat % 4;
+        if (metronomeEnabled) {
+          playMetronomeClick(beatInBar === 0);
+        }
+        if (beatInBar === 0 && activeLesson?.sequence) {
           const seqIndex = Math.floor(nextBeat / 4) % activeLesson.sequence.length;
           const targetChordId = activeLesson.sequence[seqIndex]?.chordId;
           if (targetChordId) {
@@ -368,7 +441,7 @@ export default function App() {
     return () => {
       if (drillTimerRef.current) clearInterval(drillTimerRef.current);
     };
-  }, [isPlaying, bpm, activeLesson, handleSelectChord]);
+  }, [isPlaying, bpm, activeLesson, handleSelectChord, metronomeEnabled, playMetronomeClick]);
 
   // ── Optional Free-Follow Mode (when Auto-Fret toggle is enabled in toolbar) ──
   useEffect(() => {
@@ -392,6 +465,7 @@ export default function App() {
   // ── Tab Handler ─────────────────────────────────────────────────────────────
   const handleTabChange = useCallback((tab) => {
     setActiveTab(tab);
+    setShowLessons(tab === 'chords');
     setShowEffects(tab === 'effects');
     setShowTuning(tab === 'tuning');
     setShowSettings(tab === 'settings');
@@ -437,6 +511,7 @@ export default function App() {
         setShowEffects(false);
         setShowTuning(false);
         setShowCalibrator(false);
+        setShowLessons(false);
         setActiveTab(null);
       }
     };
@@ -496,7 +571,7 @@ export default function App() {
 
   return (
     <div
-      className={`relative w-screen h-screen overflow-hidden font-sans select-none transition-colors duration-300 ${
+      className={`relative w-screen h-[100dvh] overflow-hidden font-sans select-none transition-colors duration-300 ${
         theme === 'light' ? 'bg-slate-100 text-slate-900' : 'bg-black text-white'
       }`}
     >
@@ -528,18 +603,19 @@ export default function App() {
         />
       </div>
 
-      {/* 2. Top Bar: ChordSelector (truly centered) & QuickActions (top-right slide drawer) */}
+      {/* 2. Top Bar: Responsive ChordSelector + Right Studio Menu */}
       <header className="pointer-events-none">
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 pointer-events-auto w-[min(calc(100vw-16rem),34rem)] min-w-[260px]">
+        <div className="absolute top-14 inset-x-2 md:top-3 md:inset-x-auto md:left-1/2 md:-translate-x-1/2 z-30 pointer-events-auto md:w-[min(calc(100vw-22rem),34rem)] md:min-w-[260px]">
           <ChordSelector
             chords={chords}
             activeChordId={activeChordId}
             onChordSelect={handleSelectChord}
             lessonTitle={activeLesson.title}
+            onLessonClick={() => handleTabChange('chords')}
           />
         </div>
 
-        <div className="absolute top-3 right-4 z-40 flex items-start gap-2 pointer-events-auto">
+        <div className="absolute top-2.5 right-2 sm:top-3 sm:right-4 z-40 flex items-start gap-1.5 sm:gap-2 pointer-events-auto">
           <Toolbar activeTab={activeTab} onTabChange={handleTabChange} />
           <QuickActions
             isCameraOn={isCameraOn}
@@ -564,19 +640,35 @@ export default function App() {
         </div>
       </header>
 
-      {/* 3. Bottom Row: Contextual Instruction, Transport Controls, Feedback & Chord Diagram */}
-      <footer className="absolute bottom-3 inset-x-4 flex items-end justify-between z-30 pointer-events-none">
-        {/* Bottom Left: Instruction Card */}
-        <div className="pointer-events-auto">
+      {/* 3. Bottom Row: Responsive Contextual Instruction, Transport Controls, Feedback & Chord Diagram */}
+      <footer className="absolute bottom-2 sm:bottom-3 inset-x-2 sm:inset-x-4 flex flex-col md:flex-row items-center md:items-end justify-end md:justify-between gap-2 z-30 pointer-events-none">
+        {/* Bottom Left: Instruction Card (desktop lg+ to keep camera clear on phone/tablet) */}
+        <div className="hidden lg:block pointer-events-auto">
           <InstructionCard
             chord={activeChord}
-            instruction={activeLesson?.sequence?.[Math.floor(currentBeat / 4)]?.instruction}
+            instruction={
+              activeLesson?.sequence?.[
+                Math.floor(currentBeat / 4) % (activeLesson?.sequence?.length || 1)
+              ]?.instruction
+            }
             type="tip"
           />
         </div>
 
+        {/* Mobile/Tablet Floating Feedback Pill directly above TransportControls */}
+        <div className="md:hidden pointer-events-auto">
+          <FeedbackBadge
+            lastStrum={lastStrumFeedback}
+            targetChord={activeChord}
+            isCorrect={lastStrumFeedback?.isCorrect ?? true}
+            streak={streak}
+            colorBlindMode={colorBlindMode}
+            theme={theme}
+          />
+        </div>
+
         {/* Bottom Center: Transport Drill Controls with prominent Strum Button */}
-        <div className="pointer-events-auto">
+        <div className="pointer-events-auto max-w-full">
           <TransportControls
             isPlaying={isPlaying}
             onPlay={() => setIsPlaying(true)}
@@ -592,13 +684,16 @@ export default function App() {
             onReset={() => setCurrentBeat(0)}
             onStrum={handleDirectStrum}
             currentBeat={currentBeat}
+            totalBeats={Math.max(4, (activeLesson?.sequence?.length || 4) * 4)}
             bpm={bpm}
             onBpmChange={setBpm}
+            metronomeEnabled={metronomeEnabled}
+            onMetronomeToggle={() => setMetronomeEnabled((prev) => !prev)}
           />
         </div>
 
-        {/* Bottom Right: Real-time Feedback & SVG Chord Diagram */}
-        <div className="pointer-events-auto flex flex-col items-end gap-2">
+        {/* Bottom Right (Tablet/Desktop md+): Real-time Feedback & SVG Chord Diagram */}
+        <div className="hidden md:flex pointer-events-auto flex-col items-end gap-2">
           <FeedbackBadge
             lastStrum={lastStrumFeedback}
             targetChord={activeChord}
@@ -667,7 +762,29 @@ export default function App() {
         tuning={tuning}
         onTuningChange={setTuning}
         onPresetSelect={loadTuningPreset}
+        onTestString={async (strIdx, note) => {
+          if (!isAudioReady) await initAudio();
+          playString(strIdx, note, 0.85);
+        }}
         instrument={currentInstrument}
+      />
+
+      <LessonsPanel
+        isOpen={showLessons}
+        onClose={() => {
+          setShowLessons(false);
+          setActiveTab(null);
+        }}
+        lessons={lessons}
+        currentLessonIndex={currentLessonIndex}
+        completedLessons={completedLessons}
+        onSelectLesson={handleSelectLesson}
+        chords={chords}
+        activeChordId={activeChordId}
+        onSelectChord={handleSelectChord}
+        onPreviewChord={(chordId) => handleDirectStrum('down', 0.85, chordId)}
+        colorBlindMode={colorBlindMode}
+        theme={theme}
       />
 
       <StrumZoneCalibrator
@@ -713,9 +830,23 @@ export default function App() {
               Play real guitar chords in Augmented Reality! Strum with natural hand gestures in the highlighted strum box, or tap / swipe the strings directly.
             </p>
 
-            <div className="pt-2">
-              <button className="px-6 py-3 rounded-full bg-crimson hover:bg-crimson/90 text-on-accent font-bold text-sm tracking-wide shadow-lg shadow-crimson/50 animate-pulse">
+            <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-2.5">
+              <button
+                type="button"
+                className="w-full sm:w-auto px-6 py-3 rounded-full bg-crimson hover:bg-crimson/90 text-on-accent font-bold text-sm tracking-wide shadow-lg shadow-crimson/50 animate-pulse"
+              >
                 Tap to Start AR Experience
+              </button>
+              <button
+                type="button"
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  await handleStartApp();
+                  setShowCalibrator(true);
+                }}
+                className="w-full sm:w-auto px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-zinc-200 font-semibold text-xs tracking-wide transition-colors"
+              >
+                Calibrate Strum Box
               </button>
             </div>
 

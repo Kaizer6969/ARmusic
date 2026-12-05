@@ -6,6 +6,7 @@ export function ChordSelector({
   activeChordId,
   onChordSelect,
   lessonTitle = 'Basic Chords',
+  onLessonClick,
   className = '',
 }) {
   const scrollRef = useRef(null);
@@ -23,15 +24,20 @@ export function ChordSelector({
     <div
       className={`glass-panel flex flex-col items-center px-3 py-1.5 border border-white/10 shadow-2xl z-30 w-full ${className}`}
     >
-      {/* Top Header: Lesson Title */}
+      {/* Top Header: Lesson Title (clickable to switch lessons/chords) */}
       <div className="flex items-center justify-between w-full mb-1 px-1">
-        <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onLessonClick}
+          title="Browse Lessons & Chords"
+          className="flex items-center gap-1.5 rounded-md px-1.5 py-0.5 -ml-1.5 hover:bg-white/10 transition-colors"
+        >
           <span className="w-1.5 h-1.5 rounded-full bg-crimson animate-pulse" />
           <span className="text-[11px] font-semibold text-zinc-300 tracking-wide uppercase flex items-center gap-1.5">
             <BookOpen className="w-3 h-3 text-crimson" />
             {lessonTitle}
           </span>
-        </div>
+        </button>
         <span className="text-[10px] text-zinc-400 font-mono">
           {chords.length} Chords
         </span>

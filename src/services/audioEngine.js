@@ -52,6 +52,10 @@ class AudioEngine {
     this._muteFilter = null;
     this._muteClick = null;
     this._muteGain = null;
+
+    // Crisp drill metronome click nodes (bypass instrument pedals)
+    this._metroSynth = null;
+    this._metroGain = null;
   }
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
@@ -122,6 +126,21 @@ class AudioEngine {
     this._muteClick.connect(this._muteGain);
     this._muteGain.connect(this._masterCompressor);
 
+    // Crisp woodblock-style metronome click routed straight to master gain (bypasses guitar pedals)
+    this._metroGain = new Tone.Gain(0.32);
+    this._metroSynth = new Tone.MembraneSynth({
+      pitchDecay: 0.006,
+      octaves: 1.4,
+      envelope: {
+        attack: 0.001,
+        decay: 0.028,
+        sustain: 0,
+        release: 0.01,
+      },
+    });
+    this._metroSynth.connect(this._metroGain);
+    this._metroGain.connect(this._masterGain);
+
     this._ready = true;
 
     // Fire-and-forget: synth voices work immediately; samples attach once decoded.
@@ -137,13 +156,22 @@ class AudioEngine {
     this._disposeCurrentInstrument();
     this._disposeEffects();
 
-    for (const node of [this._muteNoise, this._muteClick, this._muteFilter, this._muteGain]) {
+    for (const node of [
+      this._muteNoise,
+      this._muteClick,
+      this._muteFilter,
+      this._muteGain,
+      this._metroSynth,
+      this._metroGain,
+    ]) {
       if (node) node.dispose();
     }
     this._muteNoise = null;
     this._muteClick = null;
     this._muteFilter = null;
     this._muteGain = null;
+    this._metroSynth = null;
+    this._metroGain = null;
 
     if (this._masterCompressor) {
       this._masterCompressor.dispose();
@@ -177,6 +205,7 @@ class AudioEngine {
    * @param {'acoustic'|'electric'|'classical'|'bass'} instrumentId
    */
   loadInstrument(instrumentId) {
+    const prevTuning = [...this._tuning];
     this._disposeCurrentInstrument();
 
     switch (instrumentId) {
@@ -194,6 +223,11 @@ class AudioEngine {
         break;
       default:
         throw new Error(`Unknown instrument: ${instrumentId}`);
+    }
+
+    // Preserve user's custom 6-string tuning when switching between 6-string guitars
+    if (this._stringCount === 6 && prevTuning.length === 6 && prevTuning.every((n) => !n.endsWith('1'))) {
+      this._tuning = prevTuning;
     }
 
     this._currentInstrumentId = instrumentId;
@@ -334,6 +368,56 @@ class AudioEngine {
     for (let i = 0; i < this._strings.length; i++) {
       this.muteString(i);
     }
+  }
+
+  /**
+   * Play a crisp metronome click for rhythm drills.
+   * @param {boolean} [isAccent=false] Downbeat accent on beat 1
+   */
+  playMetronomeClick(isAccent = false) {
+    if (!this._ready || !this._metroSynth || !this._metroGain) return;
+    try {
+      const now = Tone.now();
+      this._metroGain.gain.setValueAtTime(isAccent ? 0.42 : 0.24, now);
+      this._metroSynth.triggerAttackRelease(isAccent ? 'C6' : 'G5', 0.02, now, isAccent ? 0.95 : 0.65);
+    } catch (err) {
+      console.warn('AudioEngine: failed to play metronome click:', err);
+    }
+  }
+
+  /**
+   * Transpose a standard-tuning chord note on `stringIndex` to match the active tuning
+   * (e.g., Drop D, Half Step Down, Open G, or 4-string Bass octave shift).
+   * @param {number} stringIndex
+   * @param {string|null} baseNote
+   * @returns {string|null}
+   */
+  transposeChordNote(stringIndex, baseNote) {
+    if (!baseNote || stringIndex < 0 || stringIndex >= this._stringCount) return null;
+    const refOpen = TUNING_PRESETS.standard[stringIndex];
+    const targetOpen = this._tuning[stringIndex];
+    if (!refOpen || !targetOpen) return baseNote;
+
+    try {
+      const refMidi = Tone.Frequency(refOpen).toMidi();
+      const targetMidi = Tone.Frequency(targetOpen).toMidi();
+      const delta = Math.round(targetMidi - refMidi);
+      if (!delta) return baseNote;
+      return Tone.Frequency(baseNote).transpose(delta).toNote();
+    } catch {
+      return baseNote;
+    }
+  }
+
+  /**
+   * Convert an array of chord string definitions into tuning-transposed note names.
+   * @param {Array<{fret: number, note: string|null}>} chordStrings
+   * @returns {Array<string|null>}
+   */
+  transposeChordNotes(chordStrings = []) {
+    return chordStrings
+      .slice(0, this._stringCount)
+      .map((s, idx) => (s && s.fret !== -1 && s.note ? this.transposeChordNote(idx, s.note) : null));
   }
 
   // ── Effects System (Virtual Pedals) ────────────────────────────────────────

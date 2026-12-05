@@ -89,16 +89,26 @@ export function useAudio() {
   }, []);
 
   const setTuning = useCallback((newTuning) => {
-    if (audioEngine.isReady) {
-      audioEngine.setTuning(newTuning);
-      setTuningState([...newTuning]);
-    }
+    setTuningState([...newTuning]);
+    audioEngine.setTuning(newTuning);
   }, []);
 
   const loadTuningPreset = useCallback((presetName) => {
+    audioEngine.loadTuningPreset(presetName);
+    setTuningState(audioEngine.getTuning());
+  }, []);
+
+  const transposeChordNote = useCallback((stringIndex, note) => {
+    return audioEngine.transposeChordNote(stringIndex, note);
+  }, []);
+
+  const transposeChordNotes = useCallback((chordStrings) => {
+    return audioEngine.transposeChordNotes(chordStrings);
+  }, []);
+
+  const playMetronomeClick = useCallback((isAccent = false) => {
     if (audioEngine.isReady) {
-      audioEngine.loadTuningPreset(presetName);
-      setTuningState(audioEngine.getTuning());
+      audioEngine.playMetronomeClick(isAccent);
     }
   }, []);
 
@@ -125,6 +135,9 @@ export function useAudio() {
     tuning,
     setTuning,
     loadTuningPreset,
+    transposeChordNote,
+    transposeChordNotes,
+    playMetronomeClick,
   };
 }
 
