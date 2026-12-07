@@ -31,6 +31,8 @@ const DEFAULT_SETTINGS = {
   theme: 'dark',
   cameraId: null,
   colorBlindMode: 'standard',
+  skillLevel: null, // null | 'new' | 'beginner' | 'experienced'
+  completedChordBasics: false,
 };
 
 const DEFAULT_CALIBRATION = {

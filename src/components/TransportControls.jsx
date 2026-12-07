@@ -26,7 +26,7 @@ export function TransportControls({
         <>
           <button
             onClick={() => onStrum('down', 0.9)}
-            className="flex items-center gap-1 sm:gap-1.5 px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl bg-gradient-to-r from-crimson to-red-600 hover:from-crimson/90 hover:to-red-500 text-white font-bold text-[11px] sm:text-xs uppercase tracking-wider shadow-lg shadow-crimson/40 hover:scale-105 active:scale-95 transition-all shrink-0"
+            className="flex items-center gap-1 sm:gap-1.5 px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl bg-gradient-to-r from-crimson to-purple-700 hover:from-crimson/90 hover:to-purple-600 text-white font-bold text-[11px] sm:text-xs uppercase tracking-wider shadow-lg shadow-crimson/40 hover:scale-105 active:scale-95 transition-all shrink-0"
             title="Click or press Space to strum"
           >
             <Zap className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current animate-pulse" />

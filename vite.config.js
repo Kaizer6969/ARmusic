@@ -6,6 +6,11 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 const ACOUSTIC_NOTES = ['E2', 'A2', 'D3', 'G3', 'B3', 'E4'];
 
+function filenameToNoteName(fileName) {
+  const base = fileName.replace(/\.mp3$/i, '');
+  return base.replace(/^([A-G])s(\d)$/i, (_, letter, oct) => `${letter.toUpperCase()}#${oct}`);
+}
+
 function acousticSamplesManifestPlugin() {
   return {
     name: 'armonize-acoustic-samples-manifest',
@@ -15,12 +20,17 @@ function acousticSamplesManifestPlugin() {
         const urls = {};
         const missing = [];
 
+        if (fs.existsSync(acousticDir)) {
+          const files = fs.readdirSync(acousticDir).filter((f) => f.toLowerCase().endsWith('.mp3'));
+          for (const fileName of files) {
+            const noteName = filenameToNoteName(fileName);
+            urls[noteName] = fileName;
+          }
+        }
+
         for (const note of ACOUSTIC_NOTES) {
-          const fileName = `${note}.mp3`;
-          if (fs.existsSync(path.join(acousticDir, fileName))) {
-            urls[note] = fileName;
-          } else {
-            missing.push(fileName);
+          if (!urls[note]) {
+            missing.push(`${note}.mp3`);
           }
         }
 
@@ -50,7 +60,7 @@ export default defineConfig({
       },
       workbox: {
         maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
-        globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,wasm,task,json}'],
+        globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,wasm,task,json,mp3}'],
       },
       manifest: {
         name: 'ARmonize – AR Guitar Simulator',

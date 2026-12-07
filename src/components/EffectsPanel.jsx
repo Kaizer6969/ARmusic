@@ -16,7 +16,7 @@ export function EffectsPanel({
       id: 'reverb',
       name: 'Reverb',
       icon: Waves,
-      color: '#DC143C',
+      color: '#9333EA',
       params: [
         { key: 'roomSize', label: 'Size', min: 0.1, max: 0.9, step: 0.05, default: 0.4 },
         { key: 'wet', label: 'Mix', min: 0, max: 1, step: 0.05, default: 0.25 },

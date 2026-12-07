@@ -16,6 +16,7 @@ export function ARView({
   trackingDelegate = null,
   onRetryTracking = null,
   handData,
+  handDataRef = null,
   activeChord,
   instrument,
   strumZone = DEFAULT_STRUM_ZONE,
@@ -36,6 +37,7 @@ export function ARView({
 
   const latestPropsRef = useRef({
     handData,
+    handDataRef,
     activeChord,
     instrument,
     strumZone,
@@ -50,6 +52,7 @@ export function ARView({
   });
   latestPropsRef.current = {
     handData,
+    handDataRef,
     activeChord,
     instrument,
     strumZone,
@@ -111,9 +114,14 @@ export function ARView({
 
     const syncCanvasToVideo = () => {
       if (!video.videoWidth || !video.videoHeight) return;
-      if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
+      // Cap backing buffer to 960px wide (preserving exact video aspect ratio) so 1080p/4K
+      // cameras stay silky smooth on mobile GPUs while keeping 1:1 landmark alignment.
+      const scale = video.videoWidth > 960 ? 960 / video.videoWidth : 1;
+      const targetW = Math.round(video.videoWidth * scale);
+      const targetH = Math.round(video.videoHeight * scale);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
         poseRef.current.initialized = false;
       }
     };
@@ -219,7 +227,8 @@ export function ARView({
       if (!isRunning) return;
 
       const {
-        handData: curHandData,
+        handData: propHandData,
+        handDataRef: curHandDataRef,
         activeChord: curActiveChord,
         instrument: curInstrument,
         strumZone: curStrumZone,
@@ -232,12 +241,15 @@ export function ARView({
         trackingDelegate: curDelegate,
       } = latestPropsRef.current;
 
-      // Buffer size: video frame dims when streaming (set on `loadeddata`; this guard only
-      // catches camera switches), otherwise the element size so the guitar still renders.
+      // Read live 60Hz landmarks from mutable ref when available (zero React re-render lag)
+      const curHandData = curHandDataRef?.current ?? propHandData;
+
+      // Buffer size: aspect-matched to video (capped at 960px wide), otherwise element size.
       const video = videoRef?.current;
       const hasVideoFrame = !!(curHasCameraStream && video && video.videoWidth > 0 && video.videoHeight > 0);
-      const targetW = hasVideoFrame ? video.videoWidth : canvas.clientWidth || window.innerWidth;
-      const targetH = hasVideoFrame ? video.videoHeight : canvas.clientHeight || window.innerHeight;
+      const vidScale = hasVideoFrame && video.videoWidth > 960 ? 960 / video.videoWidth : 1;
+      const targetW = hasVideoFrame ? Math.round(video.videoWidth * vidScale) : canvas.clientWidth || window.innerWidth;
+      const targetH = hasVideoFrame ? Math.round(video.videoHeight * vidScale) : canvas.clientHeight || window.innerHeight;
       if (canvas.width !== targetW || canvas.height !== targetH) {
         canvas.width = targetW;
         canvas.height = targetH;
@@ -277,9 +289,9 @@ export function ARView({
       // Neck extends along -X and Canvas +Y is DOWN, so a POSITIVE angle tilts the neck UP-LEFT.
       const pose = poseRef.current;
       const defaultSoundholeX = visX + visW * 0.63;
-      const defaultSoundholeY = visY + visH * 0.62;
+      const defaultSoundholeY = visY + visH * 0.61;
       const defaultAngle = 0.17; // +10° natural UP-LEFT neck angle
-      const defaultScale = Math.min((visW * 0.60) / 750, (visH * 0.40) / 236);
+      const defaultScale = Math.min((visW * 0.64) / 770, (visH * 0.46) / 276);
 
       if (!pose.initialized) {
         pose.soundholeX = defaultSoundholeX;
@@ -383,7 +395,7 @@ export function ARView({
       const stringPositions = [];
       const normSlope = (Math.tan(pose.angle) * width) / height;
       for (let i = 0; i < stringCount; i++) {
-        const localY = -16 + (i / (stringCount - 1 || 1)) * 32;
+        const localY = -25 + (i / (stringCount - 1 || 1)) * 50;
         const screenPx = pose.soundholeX - Math.sin(pose.angle) * localY * pose.scale;
         const screenPy = pose.soundholeY + Math.cos(pose.angle) * localY * pose.scale;
         stringPositions.push({
@@ -681,10 +693,9 @@ export function ARView({
           addCapsulePath(ctx, wristX + ox, wristY + oy, forearmX + ox, forearmY + oy, baseR * 1.45, baseR * 1.35);
         };
 
-        // Subtle contact shadow cast by the hand onto the guitar surface
+        // Lightweight contact shadow (avoids expensive per-frame ctx.filter Gaussian blur on mobile/Safari)
         ctx.save();
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
-        ctx.filter = 'blur(5px)';
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
         traceFullHandPath(3, 5);
         ctx.fill();
         ctx.restore();
@@ -725,31 +736,35 @@ export function ARView({
     // ── Guitar Component Renderers (Local Coordinates: Soundhole at 0, 0) ──
     // Standard Playing Orientation: Neck & Headstock extend LEFT (-X), Lower Bout extends RIGHT (+X)
 
-    // Helper: Calm, eye-friendly instrument palettes in Standard mode;
+    // Helper: Studio-grade instrument palettes in Standard mode (aligned with Purple & Black aesthetic);
     // preserves accessible color-blind palettes in the other 6 modes.
     function getHoloAccent(palette, instrumentId = 'acoustic') {
       if (palette.id === 'standard') {
         if (instrumentId === 'electric') {
           return {
-            glow: '#E11D48',
-            core: '#F8FAFC',
-            soft: 'rgba(225, 29, 72, 0.28)',
-            bodyFillA: 'rgba(68, 16, 28, 0.62)',
-            bodyFillB: 'rgba(15, 16, 22, 0.78)',
-            neckFill: 'rgba(22, 20, 26, 0.80)',
+            glow: '#A855F7',
+            core: '#F3E8FF',
+            soft: 'rgba(168, 85, 247, 0.35)',
+            bodyFillA: 'rgba(126, 34, 206, 0.68)',
+            bodyFillMid: 'rgba(59, 7, 100, 0.78)',
+            bodyFillB: 'rgba(9, 5, 18, 0.88)',
+            sideRim: 'rgba(18, 8, 32, 0.92)',
+            neckFill: 'rgba(16, 12, 24, 0.86)',
             stringBase: '#E2E8F0',
-            markerFill: '#F43F5E',
+            markerFill: '#A855F7',
             openColor: '#6EE7B7',
           };
         }
         if (instrumentId === 'classical') {
           return {
-            glow: '#D4A373',
-            core: '#F5E8C7',
-            soft: 'rgba(212, 163, 115, 0.25)',
-            bodyFillA: 'rgba(62, 36, 18, 0.56)',
-            bodyFillB: 'rgba(30, 17, 9, 0.72)',
-            neckFill: 'rgba(24, 16, 12, 0.78)',
+            glow: '#D9A773',
+            core: '#F8ECD4',
+            soft: 'rgba(217, 167, 115, 0.28)',
+            bodyFillA: 'rgba(148, 88, 42, 0.66)',
+            bodyFillMid: 'rgba(94, 52, 22, 0.76)',
+            bodyFillB: 'rgba(38, 20, 10, 0.85)',
+            sideRim: 'rgba(28, 14, 7, 0.90)',
+            neckFill: 'rgba(22, 14, 10, 0.85)',
             stringBase: '#F5EFE0',
             markerFill: '#E09F5A',
             openColor: '#6EE7B7',
@@ -757,43 +772,50 @@ export function ARView({
         }
         if (instrumentId === 'bass') {
           return {
-            glow: '#60A5FA',
-            core: '#E0F2FE',
-            soft: 'rgba(96, 165, 250, 0.26)',
-            bodyFillA: 'rgba(20, 32, 56, 0.62)',
-            bodyFillB: 'rgba(10, 14, 24, 0.78)',
-            neckFill: 'rgba(24, 24, 32, 0.80)',
+            glow: '#818CF8',
+            core: '#E0E7FF',
+            soft: 'rgba(129, 140, 248, 0.32)',
+            bodyFillA: 'rgba(49, 46, 129, 0.70)',
+            bodyFillMid: 'rgba(30, 27, 75, 0.80)',
+            bodyFillB: 'rgba(10, 10, 24, 0.88)',
+            sideRim: 'rgba(12, 12, 30, 0.92)',
+            neckFill: 'rgba(20, 18, 30, 0.86)',
             stringBase: '#CBD5E1',
-            markerFill: '#38BDF8',
+            markerFill: '#818CF8',
             openColor: '#6EE7B7',
           };
         }
+        // Default Acoustic: Honey-Amber Spruce Sunburst into Deep Espresso
         return {
-          glow: '#C9A978',                 // Soft warm maple / champagne gold (zero eye strain)
-          core: '#EDE0C8',                 // Gentle warm cream binding
-          soft: 'rgba(201, 169, 120, 0.25)',
-          bodyFillA: 'rgba(46, 28, 18, 0.54)', // Soft translucent warm espresso wood
-          bodyFillB: 'rgba(24, 15, 10, 0.70)',
-          neckFill: 'rgba(30, 20, 14, 0.76)',  // Calm matte rosewood
-          stringBase: '#D6B98C',           // Soft bronze-cream strings
-          markerFill: '#D98A4E',           // Warm soft terracotta-amber dot
-          openColor: '#6EE7B7',            // Soft sage mint
+          glow: '#D4B07A',
+          core: '#F5E9D3',
+          soft: 'rgba(212, 176, 122, 0.30)',
+          bodyFillA: 'rgba(156, 98, 48, 0.64)',
+          bodyFillMid: 'rgba(86, 48, 24, 0.76)',
+          bodyFillB: 'rgba(26, 14, 9, 0.86)',
+          sideRim: 'rgba(20, 11, 7, 0.90)',
+          neckFill: 'rgba(28, 18, 13, 0.85)',
+          stringBase: '#D6B98C',
+          markerFill: '#A855F7',
+          openColor: '#6EE7B7',
         };
       }
       return {
         glow: palette.guitarRimHex,
         core: palette.id === 'high-contrast' ? '#FFFFFF' : palette.secondaryHex,
         soft: palette.guitarGlowRgba,
-        bodyFillA: 'rgba(18, 22, 32, 0.52)',
-        bodyFillB: 'rgba(10, 14, 22, 0.68)',
-        neckFill: 'rgba(16, 20, 30, 0.72)',
+        bodyFillA: 'rgba(24, 28, 42, 0.62)',
+        bodyFillMid: 'rgba(16, 20, 32, 0.72)',
+        bodyFillB: 'rgba(10, 14, 22, 0.82)',
+        sideRim: 'rgba(8, 10, 18, 0.88)',
+        neckFill: 'rgba(16, 20, 30, 0.82)',
         stringBase: palette.secondaryHex,
         markerFill: palette.primaryHex,
         openColor: palette.openHex,
       };
     }
 
-    // 1. Instrument-Specific Semi-Transparent Body (Acoustic, Classical, Electric, Bass)
+    // 1. Studio-Grade 3D-Beveled Luthier Instrument Body (Acoustic, Classical, Electric, Bass)
     function drawRealisticGuitarBody(ctx, palette, instrumentId = 'acoustic') {
       ctx.save();
       const holo = getHoloAccent(palette, instrumentId);
@@ -802,134 +824,201 @@ export function ARView({
       const traceBodyPath = () => {
         ctx.beginPath();
         if (instrumentId === 'electric') {
-          // Sleek Strat-style double-cutaway contour
-          ctx.moveTo(-78, -22);
-          ctx.bezierCurveTo(-96, -54, -124, -74, -104, -84); // Top horn
-          ctx.bezierCurveTo(-80, -94, -44, -66, 0, -68);
-          ctx.bezierCurveTo(44, -70, 92, -112, 162, -106); // Upper lower-bout
-          ctx.bezierCurveTo(212, -100, 226, -52, 226, 0);
-          ctx.bezierCurveTo(226, 54, 212, 102, 162, 108);
-          ctx.bezierCurveTo(92, 114, 46, 72, 2, 70);
-          ctx.bezierCurveTo(-36, 68, -62, 84, -82, 74); // Bottom cutaway horn
-          ctx.bezierCurveTo(-98, 66, -86, 40, -76, 22);
+          // Carved-top Super-Strat / PRS double-cutaway contour
+          ctx.moveTo(-76, -30);
+          ctx.bezierCurveTo(-102, -62, -138, -88, -114, -102); // Sharp upper horn
+          ctx.bezierCurveTo(-86, -114, -44, -80, 6, -82);      // Upper waist
+          ctx.bezierCurveTo(60, -84, 108, -132, 180, -124);    // Upper lower-bout
+          ctx.bezierCurveTo(230, -116, 246, -60, 246, 0);      // Tail curve
+          ctx.bezierCurveTo(246, 60, 230, 116, 180, 124);      // Lower bout
+          ctx.bezierCurveTo(108, 132, 58, 86, 8, 84);          // Lower waist
+          ctx.bezierCurveTo(-36, 82, -70, 104, -94, 90);       // Lower cutaway horn
+          ctx.bezierCurveTo(-112, 78, -90, 46, -74, 30);       // Inner cutaway scoop
           ctx.closePath();
         } else if (instrumentId === 'bass') {
-          // Elongated Precision/Jazz Bass contour
-          ctx.moveTo(-84, -22);
-          ctx.bezierCurveTo(-112, -52, -142, -72, -120, -86); // Extended top horn
-          ctx.bezierCurveTo(-90, -96, -42, -64, 12, -68);
-          ctx.bezierCurveTo(64, -72, 104, -116, 174, -108);
-          ctx.bezierCurveTo(220, -102, 232, -52, 232, 0);
-          ctx.bezierCurveTo(232, 54, 220, 104, 172, 112);
-          ctx.bezierCurveTo(104, 120, 56, 76, 8, 74);
-          ctx.bezierCurveTo(-32, 72, -62, 92, -88, 82);
-          ctx.bezierCurveTo(-104, 72, -88, 42, -78, 22);
+          // Modern 4-String Jazz/Precision Bass contour
+          ctx.moveTo(-84, -28);
+          ctx.bezierCurveTo(-118, -62, -158, -86, -132, -104); // Extended bass top horn
+          ctx.bezierCurveTo(-96, -116, -42, -78, 14, -82);
+          ctx.bezierCurveTo(72, -86, 118, -136, 192, -126);
+          ctx.bezierCurveTo(238, -118, 252, -60, 252, 0);
+          ctx.bezierCurveTo(252, 62, 238, 120, 190, 128);
+          ctx.bezierCurveTo(116, 138, 62, 88, 10, 86);
+          ctx.bezierCurveTo(-34, 84, -70, 108, -98, 94);
+          ctx.bezierCurveTo(-116, 82, -92, 48, -76, 28);
           ctx.closePath();
         } else if (instrumentId === 'classical') {
-          // Rounded Spanish Classical silhouette
-          ctx.moveTo(-118, -24);
-          ctx.bezierCurveTo(-118, -76, -82, -96, -34, -86);
-          ctx.bezierCurveTo(0, -78, 18, -58, 46, -64);
-          ctx.bezierCurveTo(90, -74, 124, -118, 174, -112);
-          ctx.bezierCurveTo(212, -108, 224, -58, 224, 0);
-          ctx.bezierCurveTo(224, 58, 212, 108, 174, 112);
-          ctx.bezierCurveTo(124, 118, 90, 74, 46, 64);
-          ctx.bezierCurveTo(18, 58, 0, 78, -34, 86);
-          ctx.bezierCurveTo(-82, 96, -118, 76, -118, 24);
+          // Traditional Symmetrical Spanish Concert Classical Body
+          ctx.moveTo(-120, -30);
+          ctx.bezierCurveTo(-120, -92, -80, -114, -26, -102);
+          ctx.bezierCurveTo(12, -94, 28, -72, 58, -78);
+          ctx.bezierCurveTo(106, -88, 142, -134, 196, -126);
+          ctx.bezierCurveTo(236, -120, 248, -66, 248, 0);
+          ctx.bezierCurveTo(248, 66, 236, 120, 196, 126);
+          ctx.bezierCurveTo(142, 134, 106, 88, 58, 78);
+          ctx.bezierCurveTo(28, 72, 12, 94, -26, 102);
+          ctx.bezierCurveTo(-80, 114, -120, 92, -120, 30);
           ctx.closePath();
         } else {
-          // Classic Acoustic Dreadnought
-          ctx.moveTo(-124, -24);
-          ctx.bezierCurveTo(-124, -84, -84, -104, -28, -94);
-          ctx.bezierCurveTo(6, -88, 22, -68, 50, -72);
-          ctx.bezierCurveTo(96, -80, 128, -124, 178, -118);
-          ctx.bezierCurveTo(216, -112, 228, -62, 228, 0);
-          ctx.bezierCurveTo(228, 62, 216, 112, 178, 118);
-          ctx.bezierCurveTo(128, 124, 96, 80, 50, 72);
-          ctx.bezierCurveTo(22, 68, 6, 88, -28, 94);
-          ctx.bezierCurveTo(-84, 104, -124, 84, -124, 24);
+          // Grand Auditorium Acoustic-Electric with Venetian Cutaway (Taylor/Martin silhouette)
+          ctx.moveTo(-124, -31);
+          // Upper shoulder & upper bout
+          ctx.bezierCurveTo(-124, -98, -82, -118, -24, -106);
+          // Defined waist
+          ctx.bezierCurveTo(14, -98, 30, -76, 62, -82);
+          // Lush Grand Auditorium lower bout
+          ctx.bezierCurveTo(112, -92, 146, -140, 200, -132);
+          ctx.bezierCurveTo(240, -126, 254, -68, 254, 0);
+          ctx.bezierCurveTo(254, 68, 240, 126, 200, 132);
+          ctx.bezierCurveTo(146, 140, 112, 92, 62, 82);
+          // Lower waist into graceful Venetian cutaway horn
+          ctx.bezierCurveTo(28, 76, 8, 98, -28, 102);
+          ctx.bezierCurveTo(-62, 106, -86, 92, -88, 72);
+          ctx.bezierCurveTo(-90, 52, -74, 34, -96, 31);
+          ctx.lineTo(-124, 31);
           ctx.closePath();
         }
       };
 
-      // Semi-transparent body fill so hands/clothing blend naturally
+      // 3D Side-Rim Thickness (gives real acoustic/electric body depth)
+      ctx.save();
+      ctx.translate(3, isElectricOrBass ? 6 : 10);
       traceBodyPath();
-      const glassGrad = ctx.createRadialGradient(25, -8, 18, 40, 0, 225);
-      glassGrad.addColorStop(0, holo.bodyFillA);
-      glassGrad.addColorStop(1, holo.bodyFillB);
-      ctx.fillStyle = glassGrad;
+      ctx.fillStyle = holo.sideRim;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.68)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.restore();
+
+      // Chrome Strap End-Pin at tail edge (+ upper horn strap button on Electric/Bass)
+      const tailX = instrumentId === 'bass' ? 252 : instrumentId === 'classical' ? 248 : instrumentId === 'electric' ? 246 : 254;
+      ctx.fillStyle = '#E2E8F0';
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(tailX - 1, -4.5, 6.5, 9, 2);
+      ctx.fill();
+      ctx.stroke();
+
+      if (isElectricOrBass) {
+        const hornX = instrumentId === 'bass' ? -144 : -124;
+        const hornY = instrumentId === 'bass' ? -96 : -94;
+        ctx.beginPath();
+        ctx.arc(hornX, hornY, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Multi-stop Sunburst Top Plate
+      traceBodyPath();
+      const burstGrad = ctx.createRadialGradient(42, -6, 18, 56, 0, 246);
+      burstGrad.addColorStop(0, holo.bodyFillA);
+      burstGrad.addColorStop(0.56, holo.bodyFillMid);
+      burstGrad.addColorStop(1, holo.bodyFillB);
+      ctx.fillStyle = burstGrad;
       ctx.fill();
 
-      // Clipped interior details: wood grain / satin sheen + pickguard
+      // Clipped interior details: wood grain, bookmatch seam, bevel highlight & pickguard
       ctx.save();
       ctx.clip();
 
       if (!isElectricOrBass) {
-        // Subtle acoustic/classical horizontal wood grain lines
-        ctx.strokeStyle = 'rgba(255, 232, 200, 0.045)';
+        // Bookmatched spruce/cedar center seam + fine horizontal wood grain
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.18)';
         ctx.lineWidth = 1;
-        for (let gy = -112; gy <= 112; gy += 14) {
+        ctx.beginPath();
+        ctx.moveTo(-130, 0);
+        ctx.lineTo(256, 0);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(255, 232, 200, 0.065)';
+        ctx.lineWidth = 0.9;
+        for (let gy = -132; gy <= 132; gy += 9) {
           ctx.beginPath();
           ctx.moveTo(-135, gy);
-          ctx.bezierCurveTo(-20, gy - 4, 100, gy + 4, 235, gy);
+          ctx.bezierCurveTo(-20, gy - 3, 110, gy + 3, 256, gy);
           ctx.stroke();
         }
 
-        // Teardrop tortoiseshell pickguard on lower side of soundhole (Acoustic)
+        // Sculpted Taylor-style Tortoiseshell Pickguard hugging lower soundhole arc (Acoustic)
         if (instrumentId === 'acoustic') {
-          ctx.fillStyle = palette.id === 'standard'
-            ? 'rgba(110, 42, 24, 0.42)'
-            : 'rgba(255, 255, 255, 0.12)';
-          ctx.strokeStyle = 'rgba(237, 224, 200, 0.25)';
-          ctx.lineWidth = 1;
+          const pgGrad = ctx.createLinearGradient(-12, 46, 98, 110);
+          pgGrad.addColorStop(0, palette.id === 'standard' ? 'rgba(136, 40, 20, 0.72)' : 'rgba(255, 255, 255, 0.14)');
+          pgGrad.addColorStop(0.5, palette.id === 'standard' ? 'rgba(72, 20, 14, 0.82)' : 'rgba(255, 255, 255, 0.08)');
+          pgGrad.addColorStop(1, palette.id === 'standard' ? 'rgba(28, 10, 10, 0.88)' : 'rgba(255, 255, 255, 0.14)');
+          ctx.fillStyle = pgGrad;
+          ctx.strokeStyle = 'rgba(245, 233, 211, 0.40)';
+          ctx.lineWidth = 1.1;
           ctx.beginPath();
-          ctx.moveTo(-8, 42);
-          ctx.bezierCurveTo(24, 46, 56, 36, 78, 52);
-          ctx.bezierCurveTo(92, 62, 88, 92, 56, 94);
-          ctx.bezierCurveTo(18, 96, -24, 72, -8, 42);
+          // Hugs the r=52 soundhole outer rosette cleanly before sweeping out into a teardrop
+          ctx.arc(0, 0, 62, 0.32, 1.85);
+          ctx.bezierCurveTo(-18, 96, 36, 116, 78, 108);
+          ctx.bezierCurveTo(106, 102, 108, 66, 82, 52);
+          ctx.bezierCurveTo(68, 44, 62, 28, 59, 19);
           ctx.closePath();
           ctx.fill();
           ctx.stroke();
         }
       } else {
-        // Contoured pickguard for Electric & Bass
-        ctx.fillStyle = palette.id === 'standard'
-          ? 'rgba(248, 250, 252, 0.14)'
-          : 'rgba(255, 255, 255, 0.10)';
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
-        ctx.lineWidth = 1;
+        // Carved-top maple flame / gloss forearm bevel highlight (Electric & Bass)
+        const contourGrad = ctx.createLinearGradient(90, -128, 195, -58);
+        contourGrad.addColorStop(0, 'rgba(255, 255, 255, 0.20)');
+        contourGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+        ctx.fillStyle = contourGrad;
         ctx.beginPath();
-        ctx.moveTo(-58, -32);
-        ctx.bezierCurveTo(-18, -42, 40, -34, 88, -28);
-        ctx.bezierCurveTo(106, -26, 114, 18, 98, 48);
-        ctx.bezierCurveTo(78, 72, 16, 62, -40, 48);
-        ctx.bezierCurveTo(-62, 42, -68, -14, -58, -32);
+        ctx.ellipse(154, -94, 72, 28, 0.24, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Contoured 3-ply Smoked Pearloid Pickguard with chrome screw dots
+        const pgGrad = ctx.createLinearGradient(-58, -42, 115, 76);
+        pgGrad.addColorStop(0, 'rgba(248, 250, 252, 0.22)');
+        pgGrad.addColorStop(0.5, 'rgba(192, 132, 252, 0.12)');
+        pgGrad.addColorStop(1, 'rgba(243, 232, 255, 0.22)');
+        ctx.fillStyle = pgGrad;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(-60, -40);
+        ctx.bezierCurveTo(-18, -52, 46, -44, 96, -36);
+        ctx.bezierCurveTo(114, -32, 122, 24, 104, 60);
+        ctx.bezierCurveTo(82, 86, 16, 76, -44, 58);
+        ctx.bezierCurveTo(-66, 50, -72, -16, -60, -40);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
+
+        // Chrome pickguard mounting screws
+        [[-54, -34], [12, -43], [90, -30], [104, 48], [38, 70], [-46, 50]].forEach(([sx, sy]) => {
+          ctx.fillStyle = 'rgba(248, 250, 252, 0.80)';
+          ctx.beginPath();
+          ctx.arc(sx, sy, 1.4, 0, Math.PI * 2);
+          ctx.fill();
+        });
       }
 
-      // Soft satin sheen
-      const sheen = ctx.createLinearGradient(-110, -115, 190, 115);
-      sheen.addColorStop(0, 'rgba(255, 244, 224, 0.11)');
-      sheen.addColorStop(0.42, 'rgba(255, 240, 215, 0.02)');
-      sheen.addColorStop(1, 'rgba(0, 0, 0, 0.22)');
+      // Studio specular lighting sweep across top plate
+      const sheen = ctx.createLinearGradient(-115, -135, 215, 135);
+      sheen.addColorStop(0, 'rgba(255, 255, 255, 0.16)');
+      sheen.addColorStop(0.28, 'rgba(255, 245, 235, 0.05)');
+      sheen.addColorStop(0.55, 'rgba(255, 255, 255, 0)');
+      sheen.addColorStop(1, 'rgba(0, 0, 0, 0.30)');
       ctx.fillStyle = sheen;
-      ctx.fillRect(-150, -135, 400, 270);
+      ctx.fillRect(-160, -150, 430, 300);
       ctx.restore();
 
-      // Soft binding outline
+      // 3-Ply Luthier Purfling & Outer Binding
       traceBodyPath();
-      ctx.shadowBlur = 5;
+      ctx.shadowBlur = 10;
       ctx.shadowColor = holo.soft;
       ctx.strokeStyle = holo.glow;
-      ctx.lineWidth = palette.useShapeCues ? 3.2 : 2.2;
+      ctx.lineWidth = palette.useShapeCues ? 3.4 : 2.6;
       ctx.stroke();
 
       ctx.shadowBlur = 0;
       ctx.strokeStyle = holo.core;
-      ctx.globalAlpha = 0.65;
-      ctx.lineWidth = 1.0;
+      ctx.globalAlpha = 0.82;
+      ctx.lineWidth = 1.1;
       ctx.stroke();
       ctx.globalAlpha = 1;
 
@@ -956,13 +1045,13 @@ export function ARView({
         instrumentId = 'acoustic',
       } = liveState;
       const holo = getHoloAccent(palette, instrumentId);
-      const neckJointX = -52;
-      const nutX = -435;
-      const neckWidthAtJoint = 46;
-      const neckWidthAtNut = 36;
+      const neckJointX = -48;
+      const nutX = -415;
+      const neckWidthAtJoint = 70;
+      const neckWidthAtNut = 58;
       const totalActiveFrets = 5;
 
-      // Matte rosewood fretboard surface
+      // 3D Curved Rosewood/Ebony Fretboard Surface
       ctx.beginPath();
       ctx.moveTo(neckJointX, -neckWidthAtJoint / 2);
       ctx.lineTo(nutX, -neckWidthAtNut / 2);
@@ -970,17 +1059,22 @@ export function ARView({
       ctx.lineTo(neckJointX, neckWidthAtJoint / 2);
       ctx.closePath();
 
-      ctx.fillStyle = holo.neckFill;
+      const neckGrad = ctx.createLinearGradient(0, -neckWidthAtJoint / 2, 0, neckWidthAtJoint / 2);
+      neckGrad.addColorStop(0, 'rgba(8, 5, 12, 0.94)');
+      neckGrad.addColorStop(0.32, holo.neckFill);
+      neckGrad.addColorStop(0.58, holo.neckFill);
+      neckGrad.addColorStop(1, 'rgba(6, 4, 10, 0.95)');
+      ctx.fillStyle = neckGrad;
       ctx.fill();
 
-      // Subtle fretboard binding rails
-      ctx.strokeStyle = holo.glow;
-      ctx.globalAlpha = 0.72;
-      ctx.lineWidth = 1.4;
+      // Cream/metallic fretboard binding rails
+      ctx.strokeStyle = holo.core;
+      ctx.globalAlpha = 0.60;
+      ctx.lineWidth = 1.5;
       ctx.stroke();
       ctx.globalAlpha = 1;
 
-      // Fret wires: Fret 1 starts near the Nut (-435) and progresses RIGHT toward the Soundhole (-52)
+      // Two-tone Crowned Nickel-Silver Fret Wires (Frets 1..5)
       const fretXPositions = [nutX];
       const neckLength = Math.abs(nutX - neckJointX);
       const activeSpan = neckLength * 0.64;
@@ -994,24 +1088,33 @@ export function ARView({
         const currentWidth = neckWidthAtNut + (neckWidthAtJoint - neckWidthAtNut) * t;
         const isHovered = leftHand?.hoveredFret === f;
 
-        ctx.strokeStyle = isHovered ? holo.core : 'rgba(218, 210, 198, 0.55)';
-        ctx.lineWidth = isHovered ? 2.2 : 1.3;
+        // Fret slot shadow
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+        ctx.lineWidth = 1.6;
         ctx.beginPath();
-        ctx.moveTo(fx, -currentWidth / 2 + 1);
-        ctx.lineTo(fx, currentWidth / 2 - 1);
+        ctx.moveTo(fx + 1, -currentWidth / 2 + 1.5);
+        ctx.lineTo(fx + 1, currentWidth / 2 - 1.5);
+        ctx.stroke();
+
+        // Nickel-silver crown
+        ctx.strokeStyle = isHovered ? '#FFFFFF' : 'rgba(226, 232, 240, 0.72)';
+        ctx.lineWidth = isHovered ? 2.4 : 1.6;
+        ctx.beginPath();
+        ctx.moveTo(fx, -currentWidth / 2 + 1.5);
+        ctx.lineTo(fx, currentWidth / 2 - 1.5);
         ctx.stroke();
 
         ctx.font = isHovered ? 'bold 10px Inter, sans-serif' : '9px Inter, sans-serif';
         ctx.fillStyle = isHovered
           ? (isLightBackdrop ? '#0f172a' : holo.core)
-          : (isLightBackdrop ? 'rgba(15, 23, 42, 0.68)' : 'rgba(226, 220, 210, 0.58)');
+          : (isLightBackdrop ? 'rgba(15, 23, 42, 0.68)' : 'rgba(226, 220, 210, 0.62)');
         ctx.textAlign = 'center';
-        ctx.fillText(`Fret ${f}`, (fretXPositions[f - 1] + fx) / 2, currentWidth / 2 + 13);
+        ctx.fillText(`${f}`, (fretXPositions[f - 1] + fx) / 2, currentWidth / 2 + 13);
       }
 
-      // Upper acoustic fret wires (6..12) running cleanly into the soundhole edge
+      // Upper fret wires (6..12) running cleanly up to the soundhole rosette
       const upperStart = fretXPositions[totalActiveFrets];
-      const upperSpan = neckJointX - upperStart - 4;
+      const upperSpan = neckJointX - upperStart - 3;
       const upperFrets = 7;
       for (let uf = 1; uf <= upperFrets; uf++) {
         const r = (1 - Math.pow(0.89, uf)) / (1 - Math.pow(0.89, upperFrets));
@@ -1020,15 +1123,15 @@ export function ARView({
         const t = (fx - nutX) / neckLength;
         const currentWidth = neckWidthAtNut + (neckWidthAtJoint - neckWidthAtNut) * t;
 
-        ctx.strokeStyle = 'rgba(218, 210, 198, 0.35)';
-        ctx.lineWidth = 1.1;
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.44)';
+        ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.moveTo(fx, -currentWidth / 2 + 1);
-        ctx.lineTo(fx, currentWidth / 2 - 1);
+        ctx.moveTo(fx, -currentWidth / 2 + 1.5);
+        ctx.lineTo(fx, currentWidth / 2 - 1.5);
         ctx.stroke();
       }
 
-      // Pearloid fretboard inlay dots (Frets 3, 5, 7, 9 single dot; Fret 12 double dot)
+      // Pearloid fretboard inlay markers (Frets 3, 5, 7, 9 single dot; Fret 12 double dot)
       const inlayFrets = [3, 5, 7, 9, 12];
       inlayFrets.forEach((fNum) => {
         if (fNum >= fretXPositions.length) return;
@@ -1036,42 +1139,66 @@ export function ARView({
         const t = (midX - nutX) / neckLength;
         const curW = neckWidthAtNut + (neckWidthAtJoint - neckWidthAtNut) * t;
         ctx.save();
-        ctx.fillStyle = 'rgba(241, 245, 249, 0.30)';
+        ctx.fillStyle = 'rgba(241, 245, 249, 0.36)';
         if (fNum === 12) {
           [-curW * 0.22, curW * 0.22].forEach((iy) => {
             ctx.beginPath();
-            ctx.arc(midX, iy, 2.3, 0, Math.PI * 2);
+            ctx.arc(midX, iy, 2.8, 0, Math.PI * 2);
             ctx.fill();
           });
         } else {
           ctx.beginPath();
-          ctx.arc(midX, 0, 2.7, 0, Math.PI * 2);
+          ctx.arc(midX, 0, 3.4, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.restore();
       });
 
-      // Warm ivory nut bar at -435
+      // Carved Bone Nut Bar with String Slots at -415
       ctx.fillStyle = holo.core;
-      ctx.fillRect(nutX - 4, -neckWidthAtNut / 2 - 1, 5, neckWidthAtNut + 2);
+      ctx.beginPath();
+      ctx.roundRect(nutX - 5, -neckWidthAtNut / 2 - 1, 6, neckWidthAtNut + 2, 1.5);
+      ctx.fill();
 
-      // Active Chord Position Markers (soft warm glow when fretting hand holds a valid chord sign)
+      // Active Chord Position Markers (generous 50px string span -> zero overlap!)
       const pulse = isChordIlluminated ? 0.5 + 0.5 * Math.sin(now / 150) : 0;
 
       if (hasFrettingHand && !chord) {
         for (let sIdx = 0; sIdx < stringCount; sIdx++) {
-          const strY = -16 + (sIdx / (stringCount - 1 || 1)) * 32;
+          const strY = -25 + (sIdx / (stringCount - 1 || 1)) * 50;
           ctx.font = 'bold 10px Inter, sans-serif';
           ctx.fillStyle = palette.muteHex;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText('×', nutX - 14, strY);
+          ctx.fillText('×', nutX - 15, strY);
         }
       } else if (chord && chord.strings) {
+        // Illuminated Barre Chord Capsule (e.g., F Major, Bm)
+        if (chord.barreInfo && chord.barreInfo.fret > 0 && chord.barreInfo.fret <= totalActiveFrets) {
+          const bFret = chord.barreInfo.fret;
+          const bX = (fretXPositions[bFret - 1] + fretXPositions[bFret]) * 0.5;
+          const fromIdx = Math.max(0, Math.min(stringCount - 1, chord.barreInfo.fromString || 0));
+          const toIdx = Math.max(fromIdx, Math.min(stringCount - 1, chord.barreInfo.toString ?? stringCount - 1));
+          const y1 = -25 + (fromIdx / (stringCount - 1 || 1)) * 50;
+          const y2 = -25 + (toIdx / (stringCount - 1 || 1)) * 50;
+          const barCol = isTargetMatch ? '#52B788' : holo.markerFill;
+
+          ctx.save();
+          ctx.fillStyle = barCol;
+          ctx.globalAlpha = isChordIlluminated ? 0.82 : 0.65;
+          ctx.strokeStyle = '#F8FAFC';
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.roundRect(bX - 5.5, y1 - 6.5, 11, y2 - y1 + 13, 5.5);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+
         chord.strings.forEach((strObj, sIdx) => {
           if (sIdx >= stringCount) return;
           const { fret, finger } = strObj;
-          const strY = -16 + (sIdx / (stringCount - 1)) * 32;
+          const strY = -25 + (sIdx / (stringCount - 1 || 1)) * 50;
 
           if (fret === 0) {
             const openCol = holo.openColor;
@@ -1079,25 +1206,25 @@ export function ARView({
               ctx.strokeStyle = openCol;
               ctx.lineWidth = isChordIlluminated ? 1.6 : 1.2;
               ctx.beginPath();
-              ctx.arc(nutX - 14, strY, 5.8, 0, Math.PI * 2);
+              ctx.arc(nutX - 15, strY, 5.2, 0, Math.PI * 2);
               ctx.stroke();
             }
-            ctx.font = 'bold 10px Inter, sans-serif';
+            ctx.font = 'bold 9.5px Inter, sans-serif';
             ctx.fillStyle = openCol;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillText('O', nutX - 14, strY + 0.5);
+            ctx.fillText('O', nutX - 15, strY + 0.5);
           } else if (fret === -1) {
             if (palette.useShapeCues) {
               ctx.strokeStyle = palette.muteHex;
               ctx.lineWidth = 1.2;
-              ctx.strokeRect(nutX - 19, strY - 5, 10, 10);
+              ctx.strokeRect(nutX - 20, strY - 4.5, 9, 9);
             }
-            ctx.font = 'bold 11px Inter, sans-serif';
+            ctx.font = 'bold 10.5px Inter, sans-serif';
             ctx.fillStyle = palette.muteHex;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillText('×', nutX - 14, strY);
+            ctx.fillText('×', nutX - 15, strY);
           } else if (fret > 0 && fret <= totalActiveFrets) {
             const markerX = (fretXPositions[fret - 1] + fretXPositions[fret]) / 2;
             const dotColor = isTargetMatch ? '#52B788' : holo.markerFill;
@@ -1106,42 +1233,42 @@ export function ARView({
               ctx.save();
               ctx.strokeStyle = dotColor;
               ctx.globalAlpha = 0.35 + pulse * 0.35;
-              ctx.lineWidth = 1.8;
+              ctx.lineWidth = 1.6;
               ctx.beginPath();
-              ctx.arc(markerX, strY, 10 + pulse * 2, 0, Math.PI * 2);
+              ctx.arc(markerX, strY, 8.8 + pulse * 1.8, 0, Math.PI * 2);
               ctx.stroke();
               ctx.restore();
             }
 
             ctx.shadowBlur = isChordIlluminated ? 8 : 3;
-            ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+            ctx.shadowColor = 'rgba(0, 0, 0, 0.48)';
             ctx.fillStyle = dotColor;
             ctx.strokeStyle = palette.id === 'high-contrast' ? '#000000' : '#F8FAFC';
             ctx.lineWidth = 1.4;
 
             ctx.beginPath();
             if (palette.useShapeCues && finger === 1) {
-              ctx.roundRect(markerX - 8, strY - 8, 16, 16, 3);
+              ctx.roundRect(markerX - 6.5, strY - 6.5, 13, 13, 3);
             } else if (palette.useShapeCues && finger === 3) {
-              ctx.moveTo(markerX, strY - 9);
-              ctx.lineTo(markerX + 9, strY);
-              ctx.lineTo(markerX, strY + 9);
-              ctx.lineTo(markerX - 9, strY);
+              ctx.moveTo(markerX, strY - 7.5);
+              ctx.lineTo(markerX + 7.5, strY);
+              ctx.lineTo(markerX, strY + 7.5);
+              ctx.lineTo(markerX - 7.5, strY);
               ctx.closePath();
             } else if (palette.useShapeCues && finger === 4) {
-              ctx.moveTo(markerX, strY - 9);
-              ctx.lineTo(markerX + 9, strY + 7);
-              ctx.lineTo(markerX - 9, strY + 7);
+              ctx.moveTo(markerX, strY - 7.5);
+              ctx.lineTo(markerX + 7.5, strY + 6);
+              ctx.lineTo(markerX - 7.5, strY + 6);
               ctx.closePath();
             } else {
-              ctx.arc(markerX, strY, 7.5, 0, Math.PI * 2);
+              ctx.arc(markerX, strY, 6.8, 0, Math.PI * 2);
             }
             ctx.fill();
             ctx.stroke();
 
             ctx.shadowBlur = 0;
-            ctx.font = 'bold 9.5px Inter, sans-serif';
-            ctx.fillStyle = palette.id === 'standard' ? '#1C140E' : palette.onPrimaryTextHex;
+            ctx.font = 'bold 9px Inter, sans-serif';
+            ctx.fillStyle = '#FFFFFF';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillText(finger ? `${finger}` : '', markerX, strY + 0.5);
@@ -1191,99 +1318,175 @@ export function ARView({
       ctx.restore();
     }
 
-    // 3. Instrument-Specific Headstock (extending LEFT from Nut at -435)
+    // Helper: Exact tuning post coordinates on the headstock so strings fan from Nut (-415) into each post
+    function getHeadstockPostCoords(instrumentId = 'acoustic', stringCount = 6) {
+      const nutX = -415;
+      if (instrumentId === 'electric' || instrumentId === 'bass') {
+        const pegCount = instrumentId === 'bass' ? 4 : 6;
+        const headLen = instrumentId === 'bass' ? 112 : 102;
+        const posts = [];
+        for (let i = 0; i < pegCount; i++) {
+          const px = nutX - 24 - (i * (headLen - 30)) / Math.max(1, pegCount - 1);
+          const py = -22 + i * (instrumentId === 'bass' ? 3.2 : 2.1);
+          posts.push({ x: px, y: py });
+        }
+        return posts;
+      }
+      // 3-on-a-side (Acoustic & Classical): Low E (0), A (1), D (2) go to top 3 posts; G (3), B (4), high e (5) go to bottom 3 posts
+      return [
+        { x: nutX - 30, y: -17 },
+        { x: nutX - 56, y: -18.5 },
+        { x: nutX - 82, y: -19.5 },
+        { x: nutX - 82, y: 19.5 },
+        { x: nutX - 56, y: 18.5 },
+        { x: nutX - 30, y: 17 },
+      ].slice(0, stringCount);
+    }
+
+    // 3. Sculpted Luthier Headstock with Engraved ARmonize Wordmark (extending LEFT from Nut at -415)
     function drawHeadstock(ctx, palette, instrumentId = 'acoustic', stringCount = 6) {
       ctx.save();
       const holo = getHoloAccent(palette, instrumentId);
-      const nutX = -435;
+      const nutX = -415;
+      const posts = getHeadstockPostCoords(instrumentId, stringCount);
+
+      const drawHeadShape = () => {
+        ctx.beginPath();
+        if (instrumentId === 'electric' || instrumentId === 'bass') {
+          const headLen = instrumentId === 'bass' ? 112 : 102;
+          ctx.moveTo(nutX - 5, -28);
+          ctx.quadraticCurveTo(nutX - 22, -38, nutX - 48, -36);
+          ctx.lineTo(nutX - headLen, -20);
+          ctx.quadraticCurveTo(nutX - headLen - 16, -2, nutX - headLen - 4, 18);
+          ctx.quadraticCurveTo(nutX - 66, 30, nutX - 5, 28);
+        } else {
+          // Crowned Taylor/Martin 3+3 Acoustic / Classical headstock
+          ctx.moveTo(nutX - 5, -28);
+          ctx.lineTo(nutX - 94, -33);
+          ctx.quadraticCurveTo(nutX - 108, -26, nutX - 104, -12);
+          ctx.quadraticCurveTo(nutX - 110, 0, nutX - 104, 12);
+          ctx.quadraticCurveTo(nutX - 108, 26, nutX - 94, 33);
+          ctx.lineTo(nutX - 5, 28);
+        }
+        ctx.closePath();
+      };
+
+      // Subtle 3D headstock depth rim
+      ctx.save();
+      ctx.translate(1.5, 4.5);
+      drawHeadShape();
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
+      ctx.fill();
+      ctx.restore();
+
+      // Headstock face with subtle gloss gradient
+      drawHeadShape();
+      const hsGrad = ctx.createLinearGradient(nutX - 108, -32, nutX - 5, 32);
+      hsGrad.addColorStop(0, holo.sideRim);
+      hsGrad.addColorStop(0.55, holo.neckFill);
+      hsGrad.addColorStop(1, 'rgba(10, 6, 16, 0.94)');
+      ctx.fillStyle = hsGrad;
+      ctx.fill();
+      ctx.strokeStyle = holo.glow;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Bell truss-rod cover next to nut
+      if (instrumentId !== 'classical') {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.62)';
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.30)';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(nutX - 7, -6.5);
+        ctx.lineTo(nutX - 21, -4);
+        ctx.lineTo(nutX - 21, 4);
+        ctx.lineTo(nutX - 7, 6.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
 
       if (instrumentId === 'electric' || instrumentId === 'bass') {
-        // Sleek sculpted inline headstock (6-in-line Electric / 4-in-line Bass)
-        const pegCount = instrumentId === 'bass' ? 4 : 6;
-        const headLen = instrumentId === 'bass' ? 98 : 88;
-        ctx.beginPath();
-        ctx.moveTo(nutX - 4, -18);
-        ctx.quadraticCurveTo(nutX - 18, -28, nutX - 42, -26);
-        ctx.lineTo(nutX - headLen, -14);
-        ctx.quadraticCurveTo(nutX - headLen - 12, -2, nutX - headLen - 4, 12);
-        ctx.quadraticCurveTo(nutX - 58, 22, nutX - 4, 18);
-        ctx.closePath();
-
-        ctx.fillStyle = holo.neckFill;
-        ctx.fill();
-        ctx.strokeStyle = holo.glow;
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-
-        // Inline tuning pegs along upper edge
-        for (let i = 0; i < pegCount; i++) {
-          const px = nutX - 18 - (i * (headLen - 22)) / Math.max(1, pegCount - 1);
-          const py = -28 + i * (instrumentId === 'bass' ? 2.4 : 1.5);
+        posts.forEach((pt, i) => {
+          const btnY = pt.y - 16;
           ctx.strokeStyle = '#9CA3AF';
-          ctx.lineWidth = instrumentId === 'bass' ? 2.2 : 1.6;
+          ctx.lineWidth = instrumentId === 'bass' ? 2.4 : 1.8;
           ctx.beginPath();
-          ctx.moveTo(px, py + 7);
-          ctx.lineTo(px, py);
+          ctx.moveTo(pt.x, pt.y - 4);
+          ctx.lineTo(pt.x, btnY);
           ctx.stroke();
 
           ctx.fillStyle = '#E5E7EB';
           ctx.beginPath();
-          ctx.ellipse(px, py - 1, instrumentId === 'bass' ? 5.2 : 3.8, instrumentId === 'bass' ? 4.2 : 2.6, 0, 0, Math.PI * 2);
+          ctx.ellipse(pt.x, btnY - 1, instrumentId === 'bass' ? 5.8 : 4.4, instrumentId === 'bass' ? 4.4 : 2.8, 0, 0, Math.PI * 2);
           ctx.fill();
-        }
+
+          // Chrome tuner post bushing + core
+          ctx.fillStyle = '#94A3B8';
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, instrumentId === 'bass' ? 4.2 : 3.4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#F8FAFC';
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, instrumentId === 'bass' ? 2.2 : 1.7, 0, Math.PI * 2);
+          ctx.fill();
+        });
       } else {
-        // Acoustic 3+3 or Classical Slotted Headstock
-        ctx.beginPath();
-        ctx.moveTo(nutX - 4, -18);
-        ctx.lineTo(nutX - 78, -23);
-        ctx.quadraticCurveTo(nutX - 90, -22, nutX - 91, -12);
-        ctx.lineTo(nutX - 91, 12);
-        ctx.quadraticCurveTo(nutX - 90, 22, nutX - 78, 23);
-        ctx.lineTo(nutX - 4, 18);
-        ctx.closePath();
-
-        ctx.fillStyle = holo.neckFill;
-        ctx.fill();
-        ctx.strokeStyle = holo.glow;
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-
         if (instrumentId === 'classical') {
           // Twin classical open string slots
-          [-8.5, 8.5].forEach((sy) => {
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
-            ctx.strokeStyle = 'rgba(245, 232, 199, 0.25)';
-            ctx.lineWidth = 0.8;
+          [-13, 13].forEach((sy) => {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.68)';
+            ctx.strokeStyle = 'rgba(245, 232, 199, 0.32)';
+            ctx.lineWidth = 0.9;
             ctx.beginPath();
-            ctx.roundRect(nutX - 72, sy - 4, 54, 8, 3);
+            ctx.roundRect(nutX - 88, sy - 5.5, 64, 11, 4);
             ctx.fill();
             ctx.stroke();
           });
         }
 
-        // 3-on-a-side tuning keys
-        const pegXPositions = [nutX - 24, nutX - 46, nutX - 68];
-        pegXPositions.forEach((px) => {
-          [-27, 27].forEach((py) => {
-            ctx.strokeStyle = instrumentId === 'classical' ? '#D4A373' : '#9CA3AF';
-            ctx.lineWidth = 1.6;
-            ctx.beginPath();
-            ctx.moveTo(px, py > 0 ? py - 6 : py + 6);
-            ctx.lineTo(px, py);
-            ctx.stroke();
+        // 3-on-a-side tuning buttons + face bushings
+        posts.forEach((pt) => {
+          const isBottom = pt.y > 0;
+          const btnY = isBottom ? 41 : -41;
+          ctx.strokeStyle = instrumentId === 'classical' ? '#D4A373' : '#9CA3AF';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.moveTo(pt.x, isBottom ? 31 : -31);
+          ctx.lineTo(pt.x, btnY);
+          ctx.stroke();
 
-            ctx.fillStyle = instrumentId === 'classical' ? '#F5EFE0' : '#D1D5DB';
-            ctx.beginPath();
-            ctx.ellipse(px, py, 4.5, 2.8, 0, 0, Math.PI * 2);
-            ctx.fill();
-          });
+          ctx.fillStyle = instrumentId === 'classical' ? '#F5EFE0' : '#E5E7EB';
+          ctx.beginPath();
+          ctx.ellipse(pt.x, btnY, 5.2, 3.2, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = instrumentId === 'classical' ? '#F5EFE0' : '#94A3B8';
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#F8FAFC';
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 1.8, 0, Math.PI * 2);
+          ctx.fill();
         });
+      }
+
+      // Engraved "ARmonize" pearl headstock inlay
+      if (instrumentId !== 'classical') {
+        ctx.font = 'italic bold 9px Georgia, serif';
+        ctx.fillStyle = holo.core;
+        ctx.globalAlpha = 0.78;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('ARmonize', nutX - 58, instrumentId === 'electric' || instrumentId === 'bass' ? 8 : 0.5);
+        ctx.globalAlpha = 1;
       }
 
       ctx.restore();
     }
 
-    // 4. Strings with Damped Standing-Wave Sine Physics & Harmonic Strike Flash (Bridge +118 → Nut -435)
+    // 4. Strings with Damped Standing-Wave Physics, Headstock Post Fanning & Strike Flash (Bridge +126 → Nut -415)
     function drawRealisticStrings(
       ctx,
       stringCount,
@@ -1296,13 +1499,14 @@ export function ARView({
       ctx.save();
       const holo = getHoloAccent(palette, instrumentId);
       const isStandard = palette.id === 'standard';
-      const startX = 118;
-      const endX = -435;
-      const neckJointX = -52;
+      const startX = 126;
+      const endX = -415;
+      const neckJointX = -48;
       const activeSpan = Math.abs(endX - neckJointX) * 0.64;
+      const posts = getHeadstockPostCoords(instrumentId, stringCount);
       const noteLabels = stringCount === 4 ? ['E', 'A', 'D', 'G'] : ['E', 'A', 'D', 'G', 'B', 'e'];
       const instrumentStringPalettes = {
-        acoustic: ['#C8A274', '#C49F70', '#BF9A6C', '#BA9568', '#CBD5E1', '#E2E8F0'],
+        acoustic: ['#D4AA78', '#CC9F6B', '#C49560', '#BC8D58', '#CBD5E1', '#F1F5F9'],
         classical: ['#E8D8B8', '#E2D0AE', '#DCC8A4', '#F3EFE6', '#F8F5EE', '#FFFFFF'],
         electric: ['#94A3B8', '#CBD5E1', '#D6DFEA', '#E2E8F0', '#F1F5F9', '#FFFFFF'],
         bass: ['#94A3B8', '#CBD5E1', '#DCE4EE', '#F1F5F9'],
@@ -1310,7 +1514,7 @@ export function ARView({
       const standardColors = instrumentStringPalettes[instrumentId] || instrumentStringPalettes.acoustic;
 
       for (let idx = 0; idx < stringCount; idx++) {
-        const baseY = -16 + (idx / (stringCount - 1 || 1)) * 32;
+        const baseY = -25 + (idx / (stringCount - 1 || 1)) * 50;
         const vibration = vibratingStringsRef.current.get(idx);
         let amplitude = 0;
         let flashAlpha = 0;
@@ -1321,7 +1525,7 @@ export function ARView({
           const decayRate = vibration.decayRate || 5.2;
           if (elapsed < maxDur) {
             const decay = Math.exp(-elapsed * decayRate);
-            amplitude = vibration.intensity * 6.2 * decay * Math.sin(elapsed * vibration.freq * Math.PI * 2);
+            amplitude = vibration.intensity * 6.8 * decay * Math.sin(elapsed * vibration.freq * Math.PI * 2);
             flashAlpha = Math.max(0, 1 - elapsed / 0.24) * Math.min(1, vibration.intensity);
           } else {
             vibratingStringsRef.current.delete(idx);
@@ -1344,12 +1548,25 @@ export function ARView({
         }
 
         const bassBoost = stringCount === 4 ? 1.55 : 1;
-        const gauge = (isVibrating ? 2.2 : 0.9 + (stringCount - 1 - idx) * 0.22) * bassBoost;
+        const gauge = (isVibrating ? 2.3 : 1.0 + (stringCount - 1 - idx) * 0.24) * bassBoost;
 
-        ctx.shadowBlur = isVibrating ? 7 : 0;
+        // Subtle dark suspension shadow under each string so it floats physically above the wood
+        if (!isVibrating) {
+          ctx.save();
+          ctx.setLineDash([]);
+          ctx.strokeStyle = 'rgba(0, 0, 0, 0.36)';
+          ctx.lineWidth = gauge + 0.5;
+          ctx.beginPath();
+          ctx.moveTo(startX, baseY + 1.6);
+          ctx.lineTo(endX, baseY + 1.6);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        ctx.shadowBlur = isVibrating ? 8 : 0;
         ctx.shadowColor = isVibrating ? holo.core : 'transparent';
         ctx.strokeStyle = isVibrating ? '#FFFBEB' : stringColor;
-        ctx.globalAlpha = isVibrating ? 1 : (isMuted && isChordIlluminated ? 0.32 : 0.85);
+        ctx.globalAlpha = isVibrating ? 1 : (isMuted && isChordIlluminated ? 0.34 : 0.90);
         ctx.lineWidth = gauge;
 
         // If a fret > 0 is pressed, the vibrating standing wave terminates at that fret wire!
@@ -1364,7 +1581,6 @@ export function ARView({
           ctx.moveTo(startX, baseY);
           ctx.lineTo(endX, baseY);
         } else {
-          // Multi-segment damped sine standing wave: y(u) = baseY + A * sin(π * u)
           const segments = 16;
           ctx.moveTo(startX, baseY);
           for (let s = 1; s <= segments; s++) {
@@ -1379,16 +1595,32 @@ export function ARView({
         }
         ctx.stroke();
 
+        // String segment fanning cleanly past the Nut (-415) into its Headstock Tuning Post
+        const targetPost = posts[idx];
+        if (targetPost) {
+          ctx.save();
+          ctx.setLineDash([]);
+          ctx.shadowBlur = 0;
+          ctx.strokeStyle = stringColor;
+          ctx.globalAlpha = 0.72;
+          ctx.lineWidth = Math.max(0.9, gauge * 0.82);
+          ctx.beginPath();
+          ctx.moveTo(endX - 4, baseY);
+          ctx.lineTo(targetPost.x, targetPost.y);
+          ctx.stroke();
+          ctx.restore();
+        }
+
         // Crisp strum/pluck harmonic flash at the active soundhole/pickup point
         if (flashAlpha > 0.05 && !isMuted) {
           ctx.save();
           ctx.setLineDash([]);
-          ctx.globalAlpha = flashAlpha * 0.75;
+          ctx.globalAlpha = flashAlpha * 0.78;
           ctx.fillStyle = holo.core;
           ctx.shadowBlur = 12;
           ctx.shadowColor = holo.glow;
           ctx.beginPath();
-          ctx.ellipse(0, baseY, 16 * flashAlpha + 6, 3.2, 0, 0, Math.PI * 2);
+          ctx.ellipse(0, baseY, 18 * flashAlpha + 6, 3.4, 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
         }
@@ -1402,14 +1634,14 @@ export function ARView({
           ctx.fillStyle = stringColor;
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
-          ctx.fillText(noteLabels[idx] || '', startX + 18, baseY);
+          ctx.fillText(noteLabels[idx] || '', startX + 20, baseY);
         }
       }
 
       ctx.restore();
     }
 
-    // 5. Soundhole & Rosette (Acoustic/Classical) OR Pickups & Controls (Electric/Bass)
+    // 5. Soundhole & Abalone Rosette (Acoustic/Classical) OR Humbucker/Single-Coil Pickups (Electric/Bass)
     function drawSoundholeOrPickups(ctx, isHandInZone, palette, instrumentId = 'acoustic', stringCount = 6) {
       ctx.save();
       const holo = getHoloAccent(palette, instrumentId);
@@ -1418,90 +1650,147 @@ export function ARView({
         : holo.glow;
 
       if (instrumentId === 'electric' || instrumentId === 'bass') {
-        // Draw instrument pickups instead of acoustic soundhole
-        const pickupXs = instrumentId === 'electric' ? [-26, 20, 68] : [-10, 56];
-        const pickupW = instrumentId === 'electric' ? 14 : 20;
-        const pickupH = 44;
+        const pickupSpecs = instrumentId === 'electric'
+          ? [
+              { x: -24, w: 16, humbucker: false },
+              { x: 24, w: 16, humbucker: false },
+              { x: 74, w: 28, humbucker: true }, // Dual-bobbin bridge humbucker
+            ]
+          : [
+              { x: -12, w: 22, humbucker: false },
+              { x: 58, w: 24, humbucker: true },
+            ];
+        const pickupH = 64;
 
-        pickupXs.forEach((px, pIdx) => {
+        pickupSpecs.forEach(({ x: px, w: pickupW, humbucker }) => {
           ctx.save();
           ctx.translate(px, 0);
-          if (instrumentId === 'electric' && pIdx === 2) {
-            ctx.rotate(-0.14); // Angled bridge single-coil
-          }
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
-          ctx.strokeStyle = isHandInZone ? activeRing : 'rgba(226, 232, 240, 0.45)';
-          ctx.lineWidth = isHandInZone ? 1.5 : 1.0;
+          // Chrome mounting bezel
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+          ctx.strokeStyle = isHandInZone ? activeRing : 'rgba(226, 232, 240, 0.55)';
+          ctx.lineWidth = isHandInZone ? 1.6 : 1.1;
           ctx.beginPath();
-          ctx.roundRect(-pickupW / 2, -pickupH / 2, pickupW, pickupH, 4);
+          ctx.roundRect(-pickupW / 2, -pickupH / 2, pickupW, pickupH, 5);
           ctx.fill();
           ctx.stroke();
 
-          // Metallic pole pieces matching string positions
-          for (let s = 0; s < stringCount; s++) {
-            const py = -16 + (s / (stringCount - 1 || 1)) * 32;
-            ctx.fillStyle = '#CBD5E1';
+          if (humbucker) {
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+            ctx.lineWidth = 0.9;
             ctx.beginPath();
-            ctx.arc(0, py, instrumentId === 'bass' ? 2.4 : 1.7, 0, Math.PI * 2);
-            ctx.fill();
+            ctx.moveTo(0, -pickupH / 2 + 3);
+            ctx.lineTo(0, pickupH / 2 - 3);
+            ctx.stroke();
           }
+
+          // Metallic pole pieces matching 50px string span
+          const coilOffsets = humbucker ? [-5.5, 5.5] : [0];
+          coilOffsets.forEach((cx) => {
+            for (let s = 0; s < stringCount; s++) {
+              const py = -25 + (s / (stringCount - 1 || 1)) * 50;
+              ctx.fillStyle = '#CBD5E1';
+              ctx.beginPath();
+              ctx.arc(cx, py, instrumentId === 'bass' ? 2.5 : 1.8, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          });
           ctx.restore();
         });
 
-        // Subtle control knobs & selector switch on lower bout
+        // 5-way blade selector switch & knurled dome knobs
+        if (instrumentId === 'electric') {
+          ctx.strokeStyle = 'rgba(15, 23, 42, 0.88)';
+          ctx.lineWidth = 3;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(98, 46);
+          ctx.lineTo(120, 52);
+          ctx.stroke();
+          ctx.fillStyle = '#F8FAFC';
+          ctx.beginPath();
+          ctx.arc(109, 49, 3.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
         const knobPositions = instrumentId === 'electric'
-          ? [{ x: 112, y: 58 }, { x: 138, y: 66 }, { x: 164, y: 72 }]
-          : [{ x: 118, y: 58 }, { x: 148, y: 66 }];
+          ? [{ x: 118, y: 72 }, { x: 148, y: 80 }, { x: 178, y: 86 }]
+          : [{ x: 124, y: 72 }, { x: 158, y: 82 }];
         knobPositions.forEach((k) => {
-          ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
-          ctx.strokeStyle = 'rgba(15, 23, 42, 0.7)';
+          const kGrad = ctx.createRadialGradient(k.x - 1.5, k.y - 1.5, 1, k.x, k.y, 7);
+          kGrad.addColorStop(0, '#F8FAFC');
+          kGrad.addColorStop(1, '#64748B');
+          ctx.fillStyle = kGrad;
+          ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
           ctx.lineWidth = 1;
           ctx.beginPath();
-          ctx.arc(k.x, k.y, 6, 0, Math.PI * 2);
+          ctx.arc(k.x, k.y, 6.8, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
+
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
+          ctx.beginPath();
+          ctx.arc(k.x, k.y, 2.4, 0, Math.PI * 2);
+          ctx.fill();
         });
 
-        // Reactive strum-zone ring centered at (0, 0) when hand is in zone or accessibility cues enabled
+        // Reactive strum-zone ring centered at (0, 0)
         if (isHandInZone || palette.useShapeCues) {
           ctx.save();
           ctx.strokeStyle = activeRing;
-          ctx.globalAlpha = isHandInZone ? 0.65 : 0.25;
-          ctx.lineWidth = isHandInZone ? 2 : 1;
+          ctx.globalAlpha = isHandInZone ? 0.68 : 0.25;
+          ctx.lineWidth = isHandInZone ? 2.2 : 1.1;
           ctx.shadowBlur = isHandInZone ? 10 : 0;
           ctx.shadowColor = activeRing;
           ctx.setLineDash([7, 5]);
           ctx.beginPath();
-          ctx.arc(0, 0, 44, 0, Math.PI * 2);
+          ctx.arc(0, 0, 52, 0, Math.PI * 2);
           ctx.stroke();
           ctx.restore();
         }
       } else {
-        // Acoustic / Classical Soundhole & Rosette
-        const radius = 44;
+        // Acoustic / Classical Recessed r=52 Soundhole (cleanly frames the 50px 6-string span)
+        const radius = 52;
+        ctx.save();
         ctx.beginPath();
         ctx.arc(0, 0, radius, 0, Math.PI * 2);
-        const interior = ctx.createRadialGradient(0, 0, 6, 0, 0, radius);
-        interior.addColorStop(0, 'rgba(18, 12, 8, 0.62)');
-        interior.addColorStop(1, 'rgba(8, 5, 3, 0.84)');
+        const interior = ctx.createRadialGradient(-8, -8, 6, 0, 0, radius);
+        interior.addColorStop(0, 'rgba(38, 22, 14, 0.74)');
+        interior.addColorStop(0.72, 'rgba(12, 7, 4, 0.90)');
+        interior.addColorStop(1, 'rgba(4, 2, 1, 0.97)');
         ctx.fillStyle = interior;
         ctx.fill();
+        ctx.clip();
 
+        // Subtle interior luthier paper label & spruce bracing strut
+        ctx.fillStyle = 'rgba(212, 176, 122, 0.15)';
+        ctx.beginPath();
+        ctx.roundRect(-20, -24, 34, 48, 3);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(245, 233, 211, 0.10)';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(-54, -16);
+        ctx.lineTo(54, 24);
+        ctx.stroke();
+        ctx.restore();
+
+        const abaloneCol = palette.id === 'standard' ? '#C084FC' : activeRing;
         const rings = instrumentId === 'classical'
           ? [
-              { r: radius, w: isHandInZone ? 2.4 : 1.6, alpha: 0.88, blur: isHandInZone ? 8 : 0, dash: [] },
-              { r: radius + 6, w: 2.2, alpha: 0.55, blur: 0, dash: [3, 3] }, // Mosaic classical ring
-              { r: radius + 11.5, w: 1.1, alpha: 0.35, blur: 0, dash: [] },
+              { r: radius, w: isHandInZone ? 2.6 : 1.8, alpha: 0.90, blur: isHandInZone ? 8 : 0, dash: [], col: activeRing },
+              { r: radius + 5.5, w: 2.6, alpha: 0.62, blur: 0, dash: [3, 2.5], col: abaloneCol },
+              { r: radius + 10.5, w: 1.2, alpha: 0.40, blur: 0, dash: [], col: holo.core },
             ]
           : [
-              { r: radius, w: isHandInZone ? 2.4 : 1.6, alpha: 0.85, blur: isHandInZone ? 8 : 0, dash: [] },
-              { r: radius + 6.5, w: 1.2, alpha: 0.50, blur: 0, dash: [] },
-              { r: radius + 12, w: 0.9, alpha: 0.28, blur: 0, dash: [] },
+              { r: radius, w: isHandInZone ? 2.6 : 1.8, alpha: 0.90, blur: isHandInZone ? 9 : 0, dash: [], col: activeRing },
+              { r: radius + 5, w: 2.2, alpha: 0.52, blur: 0, dash: [5, 3], col: abaloneCol }, // Abalone/amethyst purfling ring
+              { r: radius + 9.5, w: 1.1, alpha: 0.45, blur: 0, dash: [], col: holo.core },
+              { r: radius + 13.5, w: 0.8, alpha: 0.25, blur: 0, dash: [], col: activeRing },
             ];
 
-        rings.forEach(({ r, w, alpha, blur, dash }) => {
+        rings.forEach(({ r, w, alpha, blur, dash, col }) => {
           ctx.save();
-          ctx.strokeStyle = activeRing;
+          ctx.strokeStyle = isHandInZone ? activeRing : col;
           ctx.globalAlpha = alpha;
           ctx.lineWidth = w;
           ctx.shadowBlur = blur;
@@ -1522,52 +1811,123 @@ export function ARView({
         ctx.font = 'bold 9px Inter, sans-serif';
         ctx.fillStyle = palette.zoneActiveHex;
         ctx.textAlign = 'center';
-        ctx.fillText('STRUM READY ✓', 0, 72);
+        ctx.fillText('STRUM READY ✓', 0, 78);
       }
 
       ctx.restore();
     }
 
-    // 6. Sculpted Instrument Bridge (RIGHT of Soundhole/Pickups at +118)
+    // 6. Sculpted Winged Luthier Belly Bridge / Chrome Tremolo Bridge (RIGHT at +126)
     function drawRealisticBridge(ctx, stringCount, palette, instrumentId = 'acoustic') {
       ctx.save();
       const holo = getHoloAccent(palette, instrumentId);
-      const bx = 118;
+      const bx = 126;
       const isElectricOrBass = instrumentId === 'electric' || instrumentId === 'bass';
 
-      ctx.fillStyle = isElectricOrBass ? 'rgba(148, 163, 184, 0.72)' : holo.neckFill;
-      ctx.strokeStyle = isElectricOrBass ? 'rgba(248, 250, 252, 0.75)' : holo.glow;
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.roundRect(bx - 10, -26, isElectricOrBass ? 28 : 24, 52, isElectricOrBass ? 3 : 5);
-      ctx.fill();
-      ctx.stroke();
-
       if (isElectricOrBass) {
-        // Individual chrome saddles per string
-        for (let i = 0; i < stringCount; i++) {
-          const py = -16 + (i / (stringCount - 1 || 1)) * 32;
-          ctx.fillStyle = '#F8FAFC';
-          ctx.fillRect(bx - 5 + (i % 2) * 2, py - 2, 9, 4);
-        }
-      } else {
-        // Bone saddle bar
-        ctx.fillStyle = holo.core;
-        ctx.fillRect(bx - 4, -19, 2.5, 38);
+        // Machined Chrome Tremolo / High-Mass Bass Bridge Plate
+        const plateGrad = ctx.createLinearGradient(bx - 12, -34, bx + 20, 34);
+        plateGrad.addColorStop(0, 'rgba(226, 232, 240, 0.85)');
+        plateGrad.addColorStop(0.5, 'rgba(100, 116, 139, 0.82)');
+        plateGrad.addColorStop(1, 'rgba(148, 163, 184, 0.88)');
+        ctx.fillStyle = plateGrad;
+        ctx.strokeStyle = '#F8FAFC';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.roundRect(bx - 12, -33, 30, 66, 4);
+        ctx.fill();
+        ctx.stroke();
 
-        if (instrumentId === 'acoustic') {
-          // 6 ivory bridge pin dots (Acoustic only; Classical uses tie-block)
-          for (let i = 0; i < stringCount; i++) {
-            const py = -16 + (i / (stringCount - 1 || 1)) * 32;
-            ctx.fillStyle = holo.core;
-            ctx.beginPath();
-            ctx.arc(bx + 6, py, 1.8, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        } else {
-          // Classical tie-block wrap strip
-          ctx.fillStyle = 'rgba(245, 232, 199, 0.35)';
-          ctx.fillRect(bx + 4, -19, 5, 38);
+        // Individual intonated chrome saddles + intonation screws
+        for (let i = 0; i < stringCount; i++) {
+          const py = -25 + (i / (stringCount - 1 || 1)) * 50;
+          const sx = bx - 6 + (i % 3) * 1.8;
+          ctx.fillStyle = '#F8FAFC';
+          ctx.strokeStyle = 'rgba(15, 23, 42, 0.65)';
+          ctx.lineWidth = 0.8;
+          ctx.beginPath();
+          ctx.roundRect(sx, py - 3.2, 11, 6.4, 1.5);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.strokeStyle = '#CBD5E1';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(sx + 11, py);
+          ctx.lineTo(bx + 16, py);
+          ctx.stroke();
+        }
+
+        // Chrome Tremolo Whammy Bar sweeping forward on Electric Guitar
+        if (instrumentId === 'electric') {
+          ctx.strokeStyle = '#E2E8F0';
+          ctx.lineWidth = 2.6;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(bx + 8, 28);
+          ctx.quadraticCurveTo(bx - 6, 48, bx - 54, 44);
+          ctx.stroke();
+
+          ctx.fillStyle = '#F3E8FF';
+          ctx.strokeStyle = '#9333EA';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.ellipse(bx - 58, 43.5, 6.5, 3.2, -0.1, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      } else if (instrumentId === 'classical') {
+        // Wide Traditional Spanish Rosewood Tie-Block Bridge
+        ctx.fillStyle = holo.neckFill;
+        ctx.strokeStyle = holo.glow;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.roundRect(bx - 10, -46, 24, 92, 3);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = holo.core;
+        ctx.fillRect(bx - 5, -30, 3, 60);
+        ctx.fillStyle = 'rgba(245, 233, 211, 0.35)';
+        ctx.fillRect(bx + 3, -30, 6, 60);
+      } else {
+        // Sculpted Taylor/Martin Winged Ebony Belly Bridge (flared concave wings + belly contour)
+        ctx.fillStyle = 'rgba(18, 11, 9, 0.92)';
+        ctx.strokeStyle = holo.glow;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(bx - 8, -50);
+        ctx.lineTo(bx + 7, -50);
+        ctx.quadraticCurveTo(bx + 8, -36, bx + 16, -32);
+        ctx.lineTo(bx + 16, 32);
+        ctx.quadraticCurveTo(bx + 8, 36, bx + 7, 50);
+        ctx.lineTo(bx - 8, 50);
+        ctx.quadraticCurveTo(bx - 11, 0, bx - 8, -50);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Angled Compensated Bone Saddle
+        ctx.strokeStyle = holo.core;
+        ctx.lineWidth = 3.2;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(bx - 3.5, -28);
+        ctx.lineTo(bx - 1.2, 28);
+        ctx.stroke();
+
+        // 6 Ivory Bridge Pins with Abalone/Ebony Center Dots
+        for (let i = 0; i < stringCount; i++) {
+          const py = -25 + (i / (stringCount - 1 || 1)) * 50;
+          ctx.fillStyle = holo.core;
+          ctx.beginPath();
+          ctx.arc(bx + 7.5, py, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = palette.id === 'standard' ? '#581C87' : '#0F172A';
+          ctx.beginPath();
+          ctx.arc(bx + 7.5, py, 1.0, 0, Math.PI * 2);
+          ctx.fill();
         }
       }
 
@@ -1608,7 +1968,7 @@ export function ARView({
       ctx.restore();
     }
 
-    // 8. LEFT FRETTING HAND (Compact fingertip cues over the real wrapped fingers; full skeleton in debug/CB mode)
+    // 8. LEFT FRETTING HAND (Full translucent 21-point skeleton + glowing extended fingers + numbered tips)
     function drawFrettingHand(ctx, w, h, hand, now, palette, showFullSkeleton = false) {
       ctx.save();
       const lm = getRawLandmarks(hand);
@@ -1617,45 +1977,68 @@ export function ARView({
         return;
       }
 
-      if (showFullSkeleton) {
-        ctx.strokeStyle = palette.secondaryHex;
-        ctx.globalAlpha = 0.65;
-        ctx.lineWidth = palette.useShapeCues ? 2.2 : 1.8;
-        ctx.lineCap = 'round';
-        if (palette.useShapeCues) ctx.setLineDash([6, 3]);
+      const ext = hand.extendedFingers || {};
+      const boneFingerKey = (endIdx) => {
+        if (endIdx >= 5 && endIdx <= 8) return 'index';
+        if (endIdx >= 9 && endIdx <= 12) return 'middle';
+        if (endIdx >= 13 && endIdx <= 16) return 'ring';
+        if (endIdx >= 17 && endIdx <= 20) return 'pinky';
+        return null;
+      };
 
-        // Only draw front distal finger segments here (palm behind neck is drawn in Layer 1)
-        const frontEdges = [
-          [6, 7], [7, 8], [10, 11], [11, 12], [14, 15], [15, 16], [18, 19], [19, 20], [3, 4],
-        ];
-        frontEdges.forEach(([start, end]) => {
-          const p1 = lm[start];
-          const p2 = lm[end];
-          ctx.beginPath();
-          ctx.moveTo(p1.x * w, p1.y * h);
-          ctx.lineTo(p2.x * w, p2.y * h);
-          ctx.stroke();
-        });
-        ctx.setLineDash([]);
-        ctx.globalAlpha = 1;
+      // Full 21-point hand skeleton (always visible cleanly; brighter on extended chord fingers)
+      ctx.lineCap = 'round';
+      if (palette.useShapeCues) ctx.setLineDash([6, 3]);
+      HAND_CONNECTIONS.forEach(([start, end]) => {
+        const p1 = lm[start];
+        const p2 = lm[end];
+        const fKey = boneFingerKey(end);
+        const isLit = fKey ? Boolean(ext[fKey]) : false;
+
+        ctx.strokeStyle = isLit
+          ? (palette.id === 'standard' ? '#6EE7B7' : palette.openHex)
+          : (palette.id === 'standard' ? 'rgba(237, 224, 200, 0.55)' : palette.secondaryHex);
+        ctx.globalAlpha = isLit ? 0.88 : (showFullSkeleton ? 0.60 : 0.38);
+        ctx.lineWidth = isLit ? 2.4 : (showFullSkeleton ? 1.8 : 1.4);
+
+        ctx.beginPath();
+        ctx.moveTo(p1.x * w, p1.y * h);
+        ctx.lineTo(p2.x * w, p2.y * h);
+        ctx.stroke();
+      });
+      ctx.setLineDash([]);
+
+      // Subtle joint nodes for wrist + knuckles + PIP/DIP joints
+      for (let i = 0; i < 21; i++) {
+        if (i === 8 || i === 12 || i === 16 || i === 20) continue; // Drawn as numbered tips below
+        const pt = lm[i];
+        const fKey = boneFingerKey(i);
+        const isLit = fKey ? Boolean(ext[fKey]) : false;
+        ctx.fillStyle = isLit ? '#6EE7B7' : '#FFFFFF';
+        ctx.globalAlpha = isLit ? 0.85 : (i === 0 ? 0.65 : 0.42);
+        ctx.beginPath();
+        ctx.arc(pt.x * w, pt.y * h, i === 0 ? 3.5 : 2.2, 0, Math.PI * 2);
+        ctx.fill();
       }
+      ctx.globalAlpha = 1;
 
       const fingerConfig = [
-        { idx: 8, label: '1', color: palette.fingerColors.index, shape: 'square' },
-        { idx: 12, label: '2', color: palette.fingerColors.middle, shape: 'circle' },
-        { idx: 16, label: '3', color: palette.fingerColors.ring, shape: 'diamond' },
-        { idx: 20, label: '4', color: palette.fingerColors.pinky, shape: 'triangle' },
+        { idx: 8, key: 'index', label: '1', color: palette.fingerColors.index, shape: 'square' },
+        { idx: 12, key: 'middle', label: '2', color: palette.fingerColors.middle, shape: 'circle' },
+        { idx: 16, key: 'ring', label: '3', color: palette.fingerColors.ring, shape: 'diamond' },
+        { idx: 20, key: 'pinky', label: '4', color: palette.fingerColors.pinky, shape: 'triangle' },
       ];
 
-      fingerConfig.forEach(({ idx, label, color, shape }) => {
+      fingerConfig.forEach(({ idx, key, label, color, shape }) => {
         const pt = lm[idx];
         const px = pt.x * w;
         const py = pt.y * h;
-        const r = showFullSkeleton ? 8 : 6.5;
+        const isLit = Boolean(ext[key]);
+        const r = isLit || showFullSkeleton ? 8 : 6.2;
 
-        ctx.globalAlpha = showFullSkeleton ? 0.95 : 0.72;
+        ctx.globalAlpha = isLit ? 0.98 : (showFullSkeleton ? 0.85 : 0.62);
         ctx.fillStyle = color;
-        ctx.lineWidth = 1.4;
+        ctx.lineWidth = isLit ? 1.8 : 1.2;
         ctx.strokeStyle = palette.id === 'high-contrast' ? '#000000' : '#FFFFFF';
 
         ctx.beginPath();
@@ -1689,7 +2072,7 @@ export function ARView({
       ctx.restore();
     }
 
-    // 9. RIGHT STRUMMING HAND (Subtle Pick & Motion Trail over real occluded hand; full skeleton in debug/CB mode)
+    // 9. RIGHT STRUMMING HAND (Full translucent 21-point skeleton + Guitar Pick & Motion Trail)
     function drawStrummingHand(ctx, w, h, hand, now, palette, showFullSkeleton = false) {
       ctx.save();
       const lm = getRawLandmarks(hand);
@@ -1699,28 +2082,44 @@ export function ARView({
       }
 
       const isZ = hand.isInZone;
+      const activeColor = isZ
+        ? (palette.id === 'standard' ? '#6EE7B7' : palette.primaryHex)
+        : 'rgba(255, 255, 255, 0.55)';
 
-      if (showFullSkeleton) {
-        ctx.strokeStyle = isZ ? palette.primaryHex : 'rgba(255, 255, 255, 0.45)';
-        ctx.lineWidth = isZ ? 2.2 : 1.6;
-        ctx.lineCap = 'round';
+      // Full 21-point strumming hand skeleton (always visible cleanly)
+      ctx.strokeStyle = activeColor;
+      ctx.globalAlpha = isZ ? 0.78 : (showFullSkeleton ? 0.55 : 0.36);
+      ctx.lineWidth = isZ ? 2.1 : 1.4;
+      ctx.lineCap = 'round';
 
-        HAND_CONNECTIONS.forEach(([start, end]) => {
-          const p1 = lm[start];
-          const p2 = lm[end];
-          ctx.beginPath();
-          ctx.moveTo(p1.x * w, p1.y * h);
-          ctx.lineTo(p2.x * w, p2.y * h);
-          ctx.stroke();
-        });
+      HAND_CONNECTIONS.forEach(([start, end]) => {
+        const p1 = lm[start];
+        const p2 = lm[end];
+        ctx.beginPath();
+        ctx.moveTo(p1.x * w, p1.y * h);
+        ctx.lineTo(p2.x * w, p2.y * h);
+        ctx.stroke();
+      });
+
+      // Subtle joint nodes on all 21 landmarks
+      for (let i = 0; i < 21; i++) {
+        const pt = lm[i];
+        const isTip = i === 4 || i === 8 || i === 12 || i === 16 || i === 20;
+        ctx.fillStyle = isZ ? activeColor : '#FFFFFF';
+        ctx.globalAlpha = isTip ? (isZ ? 0.92 : 0.62) : (isZ ? 0.55 : 0.34);
+        ctx.beginPath();
+        ctx.arc(pt.x * w, pt.y * h, isTip ? 3.2 : (i === 0 ? 3.4 : 2.0), 0, Math.PI * 2);
+        ctx.fill();
       }
+      ctx.globalAlpha = 1;
 
+      // Pick position matches the 65/35 weighted index-thumb pick point in HandTrackingService
       const ix = lm[8].x * w;
       const iy = lm[8].y * h;
       const tx = lm[4].x * w;
       const ty = lm[4].y * h;
-      const pickX = (ix + tx) / 2;
-      const pickY = (iy + ty) / 2;
+      const pickX = ix * 0.65 + tx * 0.35;
+      const pickY = iy * 0.65 + ty * 0.35;
 
       strumTrailRef.current.push({ x: pickX, y: pickY, time: now });
       if (strumTrailRef.current.length > 7) strumTrailRef.current.shift();

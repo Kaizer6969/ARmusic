@@ -14,12 +14,12 @@
 export const COLOR_BLIND_MODES = {
   standard: {
     id: 'standard',
-    label: 'Standard AR (Default)',
+    label: 'Standard AR (Purple & Black)',
     shortLabel: 'Default',
-    description: 'Signature Crimson sunburst body with Neon Cyan & Emerald tracking cues.',
-    accentRgb: '220 20 60',      // #DC143C
-    accentDarkRgb: '139 0 0',    // #8B0000
-    primaryHex: '#DC143C',
+    description: 'Signature Royal Purple & Obsidian Black theme with Cyan & Emerald tracking cues.',
+    accentRgb: '147 51 234',      // #9333EA
+    accentDarkRgb: '88 28 135',   // #581C87
+    primaryHex: '#A855F7',
     onPrimaryTextHex: '#FFFFFF',
     secondaryHex: '#00E5FF',
     openHex: '#00FF7F',
@@ -28,25 +28,25 @@ export const COLOR_BLIND_MODES = {
     successHex: '#10B981',
     zoneActiveHex: '#00FF7F',
     guitarBodyStops: [
-      'rgba(40, 8, 14, 0.90)',
-      'rgba(120, 15, 30, 0.85)',
-      'rgba(70, 5, 15, 0.92)',
-      'rgba(15, 2, 5, 0.96)',
+      'rgba(24, 10, 42, 0.92)',
+      'rgba(88, 28, 135, 0.85)',
+      'rgba(46, 16, 78, 0.92)',
+      'rgba(8, 4, 15, 0.96)',
     ],
-    guitarRimHex: '#DC143C',
-    guitarGlowRgba: 'rgba(220, 20, 60, 0.65)',
-    pickguardFill: 'rgba(180, 20, 40, 0.75)',
-    headstockFill: 'rgba(18, 5, 10, 0.98)',
-    stringColors: ['#E63946', '#E76F51', '#F4A261', '#E9C46A', '#D4A373', '#CBA328'],
+    guitarRimHex: '#A855F7',
+    guitarGlowRgba: 'rgba(168, 85, 247, 0.65)',
+    pickguardFill: 'rgba(126, 34, 206, 0.72)',
+    headstockFill: 'rgba(12, 6, 22, 0.98)',
+    stringColors: ['#C084FC', '#A855F7', '#F4A261', '#E9C46A', '#D4A373', '#CBA328'],
     fingerColors: {
       index: '#00E5FF',
       middle: '#00FF7F',
       ring: '#FFD700',
-      pinky: '#FF007F',
+      pinky: '#C084FC',
       thumb: '#A0A0A0',
     },
     useShapeCues: false,
-    swatches: ['#DC143C', '#00E5FF', '#00FF7F', '#E9C46A'],
+    swatches: ['#9333EA', '#00E5FF', '#00FF7F', '#C084FC'],
   },
 
   'okabe-ito': {

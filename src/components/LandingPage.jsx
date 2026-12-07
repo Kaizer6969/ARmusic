@@ -22,7 +22,7 @@ import {
 } from '../services/colorBlindConfig';
 
 // ── Custom Illustrated Hand-Sign SVG (0 = Fist/Mute, 1..4 = Extended Fingers) ──
-function HandSignIllustration({ fingers = 1, active = false, accentHex = '#DC143C' }) {
+function HandSignIllustration({ fingers = 1, active = false, accentHex = '#9333EA' }) {
   // Extended states for [Index, Middle, Ring, Pinky]
   const ext = [fingers >= 1, fingers >= 2, fingers >= 3, fingers >= 4];
   const strokeCol = active ? accentHex : 'currentColor';
@@ -259,38 +259,72 @@ function InteractiveGuitarStage({
           strokeWidth="1"
         />
 
-        {/* Soundhole & Concentric Rosette (Click to Strum Full Chord!) */}
+        {/* Teardrop Tortoiseshell Pickguard */}
+        <path
+          d="M548 152 C572 156, 608 144, 634 160 C650 170, 646 196, 612 198 C574 200, 532 180, 548 152 Z"
+          fill="#4A1710"
+          fillOpacity="0.72"
+          stroke="#EDE0C8"
+          strokeOpacity="0.32"
+          strokeWidth="1"
+        />
+
+        {/* Soundhole & Abalone Concentric Rosette (Click to Strum Full Chord!) */}
         <g
           onClick={() => onStrumChord('down')}
           className="cursor-pointer"
         >
-          <circle cx="558" cy="103" r="54" fill="none" stroke="#C9A978" strokeOpacity="0.35" strokeWidth="1.2" />
-          <circle cx="558" cy="103" r="48" fill="none" stroke="#EDE0C8" strokeOpacity="0.65" strokeWidth="2" />
-          <circle cx="558" cy="103" r="42" fill="#0B0705" stroke={accentHex} strokeOpacity="0.65" strokeWidth="1.8" />
+          <circle cx="558" cy="103" r="55" fill="none" stroke="#C9A978" strokeOpacity="0.35" strokeWidth="1.2" />
+          <circle cx="558" cy="103" r="50" fill="none" stroke={accentHex} strokeOpacity="0.55" strokeWidth="2.2" strokeDasharray="5 3" />
+          <circle cx="558" cy="103" r="46" fill="none" stroke="#EDE0C8" strokeOpacity="0.72" strokeWidth="1.6" />
+          <circle cx="558" cy="103" r="43" fill="#0B0705" stroke={accentHex} strokeOpacity="0.65" strokeWidth="1.5" />
         </g>
 
-        {/* Sculpted Rosewood Bridge & 6 Ivory Pins */}
-        <rect x="666" y="72" width="24" height="62" rx="5" fill="#1B100B" stroke="#C9A978" strokeWidth="1.2" />
-        <rect x="671" y="77" width="3" height="52" rx="1" fill="#F5ECD7" />
+        {/* Sculpted Winged Ebony Belly Bridge & Compensated Bone Saddle */}
+        <path
+          d="M665 55 L679 55 Q680 69, 688 73 L688 133 Q680 137, 679 151 L665 151 Q662 103, 665 55 Z"
+          fill="#150C09"
+          stroke="#C9A978"
+          strokeWidth="1.2"
+        />
+        <line x1="670" y1="75" x2="672" y2="131" stroke="#F5ECD7" strokeWidth="3.2" strokeLinecap="round" />
         {stringY.map((sy, idx) => (
-          <circle key={idx} cx="682" cy={sy} r="2.2" fill="#F5ECD7" />
+          <g key={idx}>
+            <circle cx="680" cy={sy} r="2.4" fill="#F5ECD7" />
+            <circle cx="680" cy={sy} r="0.9" fill={accentHex} />
+          </g>
         ))}
 
-        {/* Headstock (Left side: x = 22 .. 108) */}
+        {/* Sculpted Crowned Headstock (Left side: x = 14 .. 108) */}
         <path
-          d="M108 75 L34 69 Q22 70, 22 82 L22 124 Q22 136, 34 137 L108 131 Z"
+          d="M108 73 L28 67 Q15 73, 18 88 Q12 103, 18 118 Q15 133, 28 139 L108 133 Z"
           fill="#22140E"
           stroke="#C9A978"
           strokeWidth="1.8"
         />
-        {[42, 64, 86].map((px) =>
-          [59, 147].map((py) => (
+        {[38, 60, 82].map((px) =>
+          [57, 149].map((py) => (
             <g key={`${px}-${py}`}>
-              <line x1={px} y1={py > 100 ? py - 9 : py + 9} x2={px} y2={py} stroke="#9CA3AF" strokeWidth="2" />
-              <ellipse cx={px} cy={py} rx="5" ry="3.2" fill="#E5E7EB" />
+              <line x1={px} y1={py > 100 ? py - 10 : py + 10} x2={px} y2={py} stroke="#9CA3AF" strokeWidth="2" />
+              <ellipse cx={px} cy={py} rx="5.2" ry="3.2" fill="#E5E7EB" />
+              <circle cx={px} cy={py > 100 ? 123 : 83} r="2.6" fill="#CBD5E1" />
             </g>
           ))
         )}
+        {/* Strings fanning past the Nut onto the 6 Headstock Tuning Posts */}
+        {[
+          [78, 82, 83],
+          [88, 60, 83],
+          [98, 38, 83],
+          [108, 38, 123],
+          [118, 60, 123],
+          [128, 82, 123],
+        ].map(([sy, px, py], i) => (
+          <line key={`fan-${i}`} x1="106" y1={sy} x2={px} y2={py} stroke={i < 4 ? '#D4A872' : '#E2E8F0'} strokeOpacity="0.7" strokeWidth="1.2" />
+        ))}
+        <text x="60" y="105" textAnchor="middle" fill="#F5ECD7" fillOpacity="0.65" fontSize="8" fontStyle="italic" fontWeight="bold">
+          ARmonize
+        </text>
 
         {/* Rosewood Fretboard (x = 110 .. 500) */}
         <polygon
@@ -672,7 +706,7 @@ export default function LandingPage({
             <h1 className="font-display text-4xl sm:text-6xl xl:text-[4.1rem] font-bold tracking-tight leading-[1.05] text-slate-950 dark:text-white">
               Hold the Air.
               <br />
-              <span className="bg-gradient-to-r from-crimson via-rose-500 to-amber-500 bg-clip-text text-transparent">
+              <span className="bg-gradient-to-r from-crimson via-purple-400 to-fuchsia-400 bg-clip-text text-transparent">
                 Strum Real Chords.
               </span>
             </h1>

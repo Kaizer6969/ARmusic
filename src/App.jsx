@@ -18,6 +18,7 @@ import EffectsPanel from './components/EffectsPanel';
 import TuningPanel from './components/TuningPanel';
 import StrumZoneCalibrator from './components/StrumZoneCalibrator';
 import PlayingGuideModal from './components/PlayingGuideModal';
+import SkillOnboardingModal from './components/SkillOnboardingModal';
 import LessonsPanel from './components/LessonsPanel';
 import LandingPage from './components/LandingPage';
 import InstallPWABanner from './mobile/InstallPWABanner';
@@ -105,6 +106,9 @@ export default function App() {
   const [debugMode, setDebugMode] = useState(false);
   const [showWelcome, setShowWelcome] = useState(true);
   const [showGuide, setShowGuide] = useState(false);
+  const [skillLevel, setSkillLevel] = useState(initialSettings?.skillLevel || null);
+  const [showSkillOnboarding, setShowSkillOnboarding] = useState(false);
+  const [skillOnboardingMode, setSkillOnboardingMode] = useState('question');
   const [autoChordEnabled, setAutoChordEnabled] = useState(false);
   const [anchorMode, setAnchorMode] = useState('fixed'); // 'fixed' (locked guitar) | 'dynamic' (follows hands)
   const [metronomeEnabled, setMetronomeEnabled] = useState(true);
@@ -350,6 +354,7 @@ export default function App() {
   // Hand tracking hook (Google MediaPipe HandLandmarker, active inside AR Simulator)
   const {
     handData,
+    handDataRef,
     trackingStatus,
     trackingError,
     delegate: trackingDelegate,
@@ -479,11 +484,52 @@ export default function App() {
     if (!isCameraOn && !stream) {
       startStream(activeCameraId);
     }
+    if (!skillLevel) {
+      setSkillOnboardingMode('question');
+      setShowSkillOnboarding(true);
+    }
   };
+
+  // ── Skill Level & Chord-Reading Onboarding Completion ───────────────────────
+  const handleSkillOnboardingComplete = useCallback(
+    (level, action) => {
+      setSkillLevel(level);
+      dataLayer.saveSettings({
+        skillLevel: level,
+        ...(action === 'start-basics-done' ? { completedChordBasics: true } : {}),
+      });
+
+      if (action === 'start-basics-done') {
+        handleSelectLesson(0);
+        setActiveChordId('Em');
+      } else if (action === 'start-beginner') {
+        handleSelectLesson(0);
+      } else if (action === 'barre-challenge') {
+        handleSelectLesson(Math.min(4, lessons.length - 1));
+      }
+
+      setShowSkillOnboarding(false);
+    },
+    [handleSelectLesson]
+  );
 
   // ── Keyboard Shortcuts (Super Responsive) ───────────────────────────────────
   useEffect(() => {
     const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setShowSettings(false);
+        setShowTelemetry(false);
+        setShowEffects(false);
+        setShowTuning(false);
+        setShowCalibrator(false);
+        setShowLessons(false);
+        setShowSkillOnboarding(false);
+        setActiveTab(null);
+        return;
+      }
+
+      if (showSkillOnboarding) return;
+
       if (e.code === 'Space') {
         e.preventDefault();
         handleDirectStrum('down', 0.9);
@@ -505,27 +551,23 @@ export default function App() {
         setIsPlaying((prev) => !prev);
       } else if (e.key === 'd' || e.key === 'D') {
         setDebugMode((prev) => !prev);
-      } else if (e.key === 'Escape') {
-        setShowSettings(false);
-        setShowTelemetry(false);
-        setShowEffects(false);
-        setShowTuning(false);
-        setShowCalibrator(false);
-        setShowLessons(false);
-        setActiveTab(null);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeChordId, handleDirectStrum, handleSelectChord]);
+  }, [activeChordId, handleDirectStrum, handleSelectChord, showSkillOnboarding]);
 
   const handleLaunchSimulator = useCallback(async () => {
     await initAudio();
     setShowWelcome(false);
     setViewMode('simulator');
     startStream(activeCameraId);
-  }, [initAudio, startStream, activeCameraId]);
+    if (!skillLevel) {
+      setSkillOnboardingMode('question');
+      setShowSkillOnboarding(true);
+    }
+  }, [initAudio, startStream, activeCameraId, skillLevel]);
 
   const handleReturnHome = useCallback(() => {
     setIsPlaying(false);
@@ -590,6 +632,7 @@ export default function App() {
           trackingDelegate={trackingDelegate}
           onRetryTracking={retryTracking}
           handData={handData}
+          handDataRef={handDataRef}
           activeChord={activeChord}
           instrument={currentInstrument}
           strumZone={strumZone}
@@ -636,6 +679,15 @@ export default function App() {
             onGuideClick={() => setShowGuide(true)}
             onHomeClick={handleReturnHome}
             onSettingsClick={() => setShowSettings(true)}
+            skillLevel={skillLevel}
+            onSkillCheckClick={() => {
+              setSkillOnboardingMode('question');
+              setShowSkillOnboarding(true);
+            }}
+            onChordBasicsClick={() => {
+              setSkillOnboardingMode('chord-basics');
+              setShowSkillOnboarding(true);
+            }}
           />
         </div>
       </header>
@@ -783,6 +835,10 @@ export default function App() {
         activeChordId={activeChordId}
         onSelectChord={handleSelectChord}
         onPreviewChord={(chordId) => handleDirectStrum('down', 0.85, chordId)}
+        onOpenChordBasics={() => {
+          setSkillOnboardingMode('chord-basics');
+          setShowSkillOnboarding(true);
+        }}
         colorBlindMode={colorBlindMode}
         theme={theme}
       />
@@ -803,6 +859,20 @@ export default function App() {
       <PlayingGuideModal
         isOpen={showGuide}
         onClose={() => setShowGuide(false)}
+      />
+
+      <SkillOnboardingModal
+        isOpen={showSkillOnboarding}
+        initialMode={skillOnboardingMode}
+        currentSkillLevel={skillLevel}
+        onComplete={handleSkillOnboardingComplete}
+        onPreviewChord={async (chordId) => {
+          if (!isAudioReady) await initAudio();
+          handleDirectStrum('down', 0.85, chordId);
+        }}
+        onClose={() => setShowSkillOnboarding(false)}
+        colorBlindMode={colorBlindMode}
+        theme={theme}
       />
 
       {/* 6. First-Launch Splash / Audio Context Unlock Screen */}

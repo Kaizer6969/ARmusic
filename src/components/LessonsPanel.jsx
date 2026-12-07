@@ -20,6 +20,7 @@ export function LessonsPanel({
   activeChordId,
   onSelectChord,
   onPreviewChord,
+  onOpenChordBasics,
   colorBlindMode = 'standard',
   theme = 'dark',
 }) {
@@ -90,7 +91,30 @@ export function LessonsPanel({
         {/* Scrollable Content */}
         <div className="overflow-y-auto pr-1 space-y-3 flex-1">
           {section === 'lessons' ? (
-            lessons.map((lesson, idx) => {
+            <>
+              {onOpenChordBasics && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenChordBasics();
+                  }}
+                  className="w-full p-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/15 border border-amber-500/30 flex items-center justify-between gap-3 text-left transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white">
+                      New to Guitar? Learn How to Read Chords First
+                    </div>
+                    <p className="text-[11px] text-zinc-300 mt-0.5">
+                      Quick 1-minute interactive guide to strings, frets, finger numbers, and O / × symbols.
+                    </p>
+                  </div>
+                  <span className="shrink-0 px-2.5 py-1 rounded-lg bg-crimson text-on-accent text-[11px] font-bold">
+                    Open
+                  </span>
+                </button>
+              )}
+              {lessons.map((lesson, idx) => {
               const isActive = idx === currentLessonIndex;
               const isCompleted = completedLessons.includes(lesson.id);
 
@@ -168,7 +192,8 @@ export function LessonsPanel({
                   </div>
                 </div>
               );
-            })
+            })}
+            </>
           ) : (
             <>
               {/* Category Filter */}

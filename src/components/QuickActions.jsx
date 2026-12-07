@@ -15,6 +15,8 @@ import {
   Moon,
   Sliders,
   X,
+  BookOpen,
+  GraduationCap,
 } from 'lucide-react';
 import { getColorBlindPalette } from '../services/colorBlindConfig';
 
@@ -36,6 +38,9 @@ export function QuickActions({
   onThemeToggle,
   onGuideClick,
   onHomeClick,
+  skillLevel = null,
+  onSkillCheckClick,
+  onChordBasicsClick,
   className = '',
 }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -125,6 +130,45 @@ export function QuickActions({
               </button>
             )}
           </div>
+
+          {(onChordBasicsClick || onSkillCheckClick) && (
+            <div className="grid grid-cols-2 gap-1.5">
+              {onChordBasicsClick && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOpen(false);
+                    onChordBasicsClick();
+                  }}
+                  className="flex items-center justify-center gap-1.5 px-2 py-2 rounded-lg text-[11px] font-semibold bg-white/5 hover:bg-white/15 text-zinc-200 border border-white/10 transition-colors"
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-crimson shrink-0" />
+                  <span className="truncate">Read Chords</span>
+                </button>
+              )}
+              {onSkillCheckClick && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOpen(false);
+                    onSkillCheckClick();
+                  }}
+                  className="flex items-center justify-center gap-1.5 px-2 py-2 rounded-lg text-[11px] font-semibold bg-white/5 hover:bg-white/15 text-zinc-200 border border-white/10 transition-colors"
+                >
+                  <GraduationCap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="truncate">
+                    {skillLevel === 'new'
+                      ? 'Lvl: New'
+                      : skillLevel === 'beginner'
+                        ? 'Lvl: Beginner'
+                        : skillLevel === 'experienced'
+                          ? 'Lvl: Pro'
+                          : 'Skill Level'}
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
 
           <div className="h-px bg-white/10 my-1" />
 

@@ -4,8 +4,8 @@
 
 /* ── Accessibility & Dynamic Light/Dark + Color-Blind Theme Tokens ── */
 :root {
-  --color-accent-rgb: 220 20 60;
-  --color-accent-dark-rgb: 139 0 0;
+  --color-accent-rgb: 147 51 234;
+  --color-accent-dark-rgb: 88 28 135;
   --color-on-accent: #ffffff;
 }
 
@@ -34,7 +34,7 @@ body {
   overflow-x: hidden;
   width: 100%;
   min-height: 100vh;
-  background: #000;
+  background: #05030a;
   color: #ffffff;
   margin: 0;
   padding: 0;
@@ -77,8 +77,8 @@ body {
 @layer components {
   .glass-panel {
     @apply backdrop-blur-md border rounded-xl;
-    background-color: rgba(0, 0, 0, 0.6);
-    border-color: rgba(255, 255, 255, 0.1);
+    background-color: rgba(8, 5, 14, 0.74);
+    border-color: rgba(168, 85, 247, 0.22);
   }
 }
 

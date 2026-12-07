@@ -5,8 +5,8 @@ export default {
   theme: {
     extend: {
       colors: {
-        crimson: 'rgb(var(--color-accent-rgb, 220 20 60) / <alpha-value>)',
-        'crimson-dark': 'rgb(var(--color-accent-dark-rgb, 139 0 0) / <alpha-value>)',
+        crimson: 'rgb(var(--color-accent-rgb, 147 51 234) / <alpha-value>)',
+        'crimson-dark': 'rgb(var(--color-accent-dark-rgb, 88 28 135) / <alpha-value>)',
       },
       fontFamily: {
         sans: ['"Plus Jakarta Sans"', 'system-ui', '-apple-system', 'sans-serif'],

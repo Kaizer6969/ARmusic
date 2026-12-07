@@ -1,11 +1,29 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 
-// Preferred capture size first, then the lighter fallback, then unconstrained (last resort)
-const CAPTURE_SIZES = [
-  { width: 960, height: 540 },
-  { width: 640, height: 360 },
-  null,
-];
+function isLowPowerOrMobileDevice() {
+  if (typeof navigator === 'undefined') return false;
+  const uaMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+  const lowCores = typeof navigator.hardwareConcurrency === 'number' && navigator.hardwareConcurrency <= 4;
+  const lowMem = typeof navigator.deviceMemory === 'number' && navigator.deviceMemory <= 4;
+  return uaMobile || lowCores || lowMem;
+}
+
+// Device-tiered capture sizes: 640x360 on mobile/low-power (2x faster MediaPipe inference),
+// 960x540 on desktop, with graceful fallback to unconstrained.
+function getCaptureSizes() {
+  if (isLowPowerOrMobileDevice()) {
+    return [
+      { width: 640, height: 360 },
+      { width: 480, height: 360 },
+      null,
+    ];
+  }
+  return [
+    { width: 960, height: 540 },
+    { width: 640, height: 360 },
+    null,
+  ];
+}
 
 export function useCamera(options = {}) {
   const { autoStart = false } = options;
@@ -69,8 +87,8 @@ export function useCamera(options = {}) {
 
       const targetDeviceId = deviceId || activeCameraIdRef.current || null;
 
-      // Capture is capped at 960x540 (fallback 640x360) to keep MediaPipe inference fast
-      // and frame rates smooth so quick strum crossings aren't dropped between frames.
+      // Device-tiered capture keeps MediaPipe inference fast and frame rates smooth across
+      // desktop, Android, and iOS so quick strum crossings aren't dropped between frames.
       const buildConstraints = (devId, size) => ({
         video: {
           ...(size
@@ -79,8 +97,8 @@ export function useCamera(options = {}) {
               height: { ideal: size.height },
             }
             : {}),
-          frameRate: { ideal: 30 },
-          facingMode: devId ? undefined : 'user',
+          frameRate: { ideal: 30, max: 30 },
+          facingMode: devId ? undefined : { ideal: 'user' },
           deviceId: devId ? { exact: devId } : undefined,
         },
         audio: false,
@@ -88,7 +106,7 @@ export function useCamera(options = {}) {
 
       const tryOpen = async (devId) => {
         let lastErr;
-        for (const size of CAPTURE_SIZES) {
+        for (const size of getCaptureSizes()) {
           try {
             return await navigator.mediaDevices.getUserMedia(buildConstraints(devId, size));
           } catch (err) {

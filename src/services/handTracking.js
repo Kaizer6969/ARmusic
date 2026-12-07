@@ -152,6 +152,13 @@ class HandTrackingService {
     this._chordBuffer = [];
     this._stabilizedChord = { ...MUTED_CHORD_SIGN };
 
+    // Adaptive per-hand landmark smoothing + 160ms motion-blur grace cache
+    this._smoothedHands = { fretting: null, strumming: null };
+    this._lastFrettingData = null;
+    this._lastFrettingTime = 0;
+    this._lastStrummingData = null;
+    this._lastStrummingTime = 0;
+
     // Monotonic MediaPipe VIDEO-mode timestamp & runtime GPU->CPU recovery
     this._lastDetectTimestamp = 0;
     this._lastVideoTime = -1;
@@ -159,6 +166,7 @@ class HandTrackingService {
     this._vision = null;
     this._modelAssetPath = null;
     this._gpuRuntimeErrors = 0;
+    this._slowGpuFrames = 0;
     this._switchingDelegate = false;
   }
 
@@ -291,8 +299,25 @@ class HandTrackingService {
     this._lastDetectTimestamp = intTs;
 
     try {
+      const t0 = performance.now();
       const results = this._handLandmarker.detectForVideo(videoElement, intTs);
+      const inferMs = performance.now() - t0;
       this._gpuRuntimeErrors = 0;
+
+      // Slow-GPU watchdog: if WebGL GPU inference stalls (>90ms) for 5 consecutive frames,
+      // automatically switch to CPU XNNPACK delegate (common on software/mobile WebGL).
+      if (this._delegate === "GPU") {
+        if (inferMs > 90) {
+          this._slowGpuFrames += 1;
+          if (this._slowGpuFrames >= 5) {
+            this._slowGpuFrames = 0;
+            this._fallbackToCpuRuntime();
+          }
+        } else {
+          this._slowGpuFrames = 0;
+        }
+      }
+
       this._lastResults = results;
       return results;
     } catch (err) {
@@ -316,7 +341,41 @@ class HandTrackingService {
     this._lastResults = null;
     this._chordBuffer = [];
     this._stabilizedChord = { ...MUTED_CHORD_SIGN };
+    this._smoothedHands = { fretting: null, strumming: null };
+    this._lastFrettingData = null;
+    this._lastFrettingTime = 0;
+    this._lastStrummingData = null;
+    this._lastStrummingTime = 0;
     this._resetFingerState();
+  }
+
+  /**
+   * Adaptive EMA smoother for 21 hand landmarks:
+   * - Slow/steady hand (holding chord): low alpha (~0.34) eliminates camera jitter.
+   * - Fast movement (strumming): high alpha (~0.80) keeps zero-lag responsiveness.
+   */
+  _smoothLandmarks(slotKey, rawLandmarks) {
+    const prev = this._smoothedHands[slotKey];
+    if (!prev || prev.length !== rawLandmarks.length) {
+      const copy = rawLandmarks.map((lm) => ({ x: lm.x, y: lm.y, z: lm.z }));
+      this._smoothedHands[slotKey] = copy;
+      return copy;
+    }
+
+    const next = rawLandmarks.map((lm, i) => {
+      const p = prev[i];
+      const dist = Math.hypot(lm.x - p.x, lm.y - p.y);
+      const t = Math.max(0, Math.min(1, (dist - 0.006) / 0.032));
+      const alpha = 0.34 + t * 0.46; // 0.34 (steady) -> 0.80 (fast)
+      return {
+        x: p.x + (lm.x - p.x) * alpha,
+        y: p.y + (lm.y - p.y) * alpha,
+        z: p.z + (lm.z - p.z) * alpha,
+      };
+    });
+
+    this._smoothedHands[slotKey] = next;
+    return next;
   }
 
   setHandedness(handedness) {
@@ -471,17 +530,33 @@ class HandTrackingService {
     }
 
     const results = this.detectHands(videoElement, timestamp, forceProcess);
+    const now = performance.now();
+    const GRACE_MS = 160;
 
     if (!results || !results.landmarks || results.landmarks.length === 0) {
-      this._strumHistory = [];
-      this._resetFingerState();
-      const detectedChord = this._stabilizeChord(MUTED_CHORD_SIGN);
+      // Brief motion-blur grace hold (~160ms) so fast strums or momentary flicker don't drop the hand
+      const heldFretting =
+        this._lastFrettingData && now - this._lastFrettingTime < GRACE_MS ? this._lastFrettingData : null;
+      const heldStrumming =
+        this._lastStrummingData && now - this._lastStrummingTime < GRACE_MS ? this._lastStrummingData : null;
+
+      if (!heldFretting) this._smoothedHands.fretting = null;
+      if (!heldStrumming) {
+        this._smoothedHands.strumming = null;
+        this._strumHistory = [];
+        this._resetFingerState();
+      }
+
+      const detectedChord = heldFretting
+        ? this._stabilizedChord
+        : this._stabilizeChord(MUTED_CHORD_SIGN);
+
       this._onHandUpdate({
-        frettingHand: null,
-        strummingHand: null,
+        frettingHand: heldFretting,
+        strummingHand: heldStrumming,
         detectedChord,
-        handsCount: 0,
-        isInZone: false,
+        handsCount: (heldFretting ? 1 : 0) + (heldStrumming ? 1 : 0),
+        isInZone: heldStrumming?.isInZone || false,
         strumming: false,
       });
       return results;
@@ -570,7 +645,15 @@ class HandTrackingService {
     let detectedChord = null;
 
     if (frettingHand) {
-      const { screenLandmarks, rawLandmarks, indexTip, middleTip, ringTip, pinkyTip, thumbTip, confidence, mpCategory } = frettingHand;
+      const smoothedRaw = this._smoothLandmarks('fretting', frettingHand.rawLandmarks);
+      const screenLandmarks = smoothedRaw.map((lm) => ({ x: 1 - lm.x, y: lm.y, z: lm.z }));
+      const rawLandmarks = smoothedRaw;
+      const indexTip = screenLandmarks[LANDMARK_INDEX_TIP];
+      const middleTip = screenLandmarks[LANDMARK_MIDDLE_TIP];
+      const ringTip = screenLandmarks[LANDMARK_RING_TIP];
+      const pinkyTip = screenLandmarks[LANDMARK_PINKY_TIP];
+      const thumbTip = screenLandmarks[LANDMARK_THUMB_TIP];
+      const { confidence, mpCategory } = frettingHand;
       const inFretArea = this.isInFretZone(indexTip.x, indexTip.y);
 
       let hoveredFret = null;
@@ -603,8 +686,15 @@ class HandTrackingService {
         confidence,
         mpCategory,
       };
+      this._lastFrettingData = frettingData;
+      this._lastFrettingTime = now;
+    } else if (this._lastFrettingData && now - this._lastFrettingTime < GRACE_MS) {
+      frettingData = this._lastFrettingData;
+      detectedChord = this._stabilizedChord;
     } else {
       // No fretting hand present -> stabilize toward Muted percussive strum ("chk")
+      this._smoothedHands.fretting = null;
+      this._lastFrettingData = null;
       detectedChord = this._stabilizeChord(MUTED_CHORD_SIGN);
     }
 
@@ -613,15 +703,25 @@ class HandTrackingService {
     let isStrumming = false;
 
     if (strummingHand) {
-      const { screenLandmarks, rawLandmarks, rawIndexTip, indexTip, thumbTip, pickPoint, confidence, mpCategory } = strummingHand;
+      const smoothedRaw = this._smoothLandmarks('strumming', strummingHand.rawLandmarks);
+      const rawLandmarks = smoothedRaw;
+      const screenLandmarks = smoothedRaw.map((lm) => ({ x: 1 - lm.x, y: lm.y, z: lm.z }));
+      const indexTip = screenLandmarks[LANDMARK_INDEX_TIP];
+      const thumbTip = screenLandmarks[LANDMARK_THUMB_TIP];
+      const rawIdx = rawLandmarks[LANDMARK_INDEX_TIP];
+      const rawThm = rawLandmarks[LANDMARK_THUMB_TIP];
+      // Weighted pick point (65% index tip + 35% thumb tip) feels natural for both pinch-pick & finger strums
+      const tip = {
+        x: rawIdx.x * 0.65 + rawThm.x * 0.35,
+        y: rawIdx.y * 0.65 + rawThm.y * 0.35,
+      };
+      const pickPoint = { x: 1 - tip.x, y: tip.y };
+      const { confidence, mpCategory } = strummingHand;
       const screenNormX = pickPoint.x;
       const screenNormY = pickPoint.y;
 
-      // Index fingertip (landmark 8) in raw, unmirrored MediaPipe space drives strum detection
-      const tip = rawIndexTip;
-      const tipScreenX = 1 - tip.x;
+      const tipScreenX = pickPoint.x;
       const isInZone = this.isInStrumZoneRaw(tip.x, tip.y);
-      const now = performance.now();
 
       this._strumHistory.push({ x: tip.x * videoWidth, y: tip.y * videoHeight, normY: tip.y, time: now });
       if (this._strumHistory.length > 5) this._strumHistory.shift();
@@ -636,7 +736,9 @@ class HandTrackingService {
         // Ignore idle jitter: require a minimum frame-to-frame vertical movement
         if (Math.abs(dy) > MIN_MOVEMENT_THRESHOLD) {
           const dt = Math.max(1, now - prevTime);
-          const velocity = (Math.abs(dy) * videoHeight) / dt; // px per ms
+          // Normalize against a fixed 540px reference height so strum sensitivity is identical
+          // across 360p, 540p, 720p, and 1080p cameras on every device.
+          const velocity = (Math.abs(dy) * 540) / dt; // normalized px per ms
           const direction = dy > 0 ? "down" : "up";
           const volume = this._velocityToVolume(velocity);
           const prevScreenX = 1 - prevX;
@@ -727,7 +829,13 @@ class HandTrackingService {
         confidence,
         mpCategory,
       };
+      this._lastStrummingData = strummingData;
+      this._lastStrummingTime = now;
+    } else if (this._lastStrummingData && now - this._lastStrummingTime < GRACE_MS) {
+      strummingData = this._lastStrummingData;
     } else {
+      this._smoothedHands.strumming = null;
+      this._lastStrummingData = null;
       this._resetFingerState();
     }
 
