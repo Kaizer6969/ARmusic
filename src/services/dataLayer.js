@@ -41,7 +41,6 @@ const DEFAULT_SETTINGS = {
   audioCues: false,
   hapticFeedback: true,
   voiceRate: 1.05,
-  voiceCommandsEnabled: false,
   skillLevel: null, // null | 'new' | 'beginner' | 'experienced'
   completedChordBasics: false,
   electricPedals: null,

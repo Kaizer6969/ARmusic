@@ -3,7 +3,6 @@ import { useCamera } from './hooks/useCamera';
 import { useHandTracking } from './hooks/useHandTracking';
 import { useAudio } from './hooks/useAudio';
 import { usePWAInstall } from './mobile/usePWAInstall';
-import { useVoiceCommands, isVoiceRecognitionSupported } from './hooks/useVoiceCommands';
 
 import ARView from './components/ARView';
 import Toolbar from './components/Toolbar';
@@ -39,7 +38,7 @@ import {
   computeWrongChordNotes,
 } from './services/chordAssessment';
 
-import { Guitar, Sparkles, Volume2, Hand, Zap, Award, HelpCircle, Mic, MicOff } from 'lucide-react';
+import { Guitar, Sparkles, Volume2, Hand, Zap, Award, HelpCircle } from 'lucide-react';
 
 export default function App() {
   // ── Persistent Settings & Initial State ─────────────────────────────────────
@@ -77,9 +76,6 @@ export default function App() {
   );
   const [voiceRate, setVoiceRate] = useState(
     typeof initialSettings?.voiceRate === 'number' ? initialSettings.voiceRate : 1.05
-  );
-  const [voiceCommandsEnabled, setVoiceCommandsEnabled] = useState(
-    Boolean(initialSettings?.voiceCommandsEnabled)
   );
   const [srPoliteMessage, setSrPoliteMessage] = useState('');
   const [srAssertiveMessage, setSrAssertiveMessage] = useState('');
@@ -126,31 +122,26 @@ export default function App() {
 
   const handleLowVisionChange = useCallback((enabled) => {
     const next = Boolean(enabled);
-    const canUseSpeechRec = isVoiceRecognitionSupported();
     setLowVisionMode(next);
     if (next) {
-      // One-toggle legally blind preset: activate Voice Guidance, Voice Commands, Audio Radar & Haptics
+      // One-toggle legally blind preset: activate Voice Guidance, Audio Radar & Haptics
       setVoiceGuidance(true);
       setAudioCues(true);
       setHapticFeedback(true);
-      if (canUseSpeechRec) {
-        setVoiceCommandsEnabled(true);
-      }
       accessibilityAudio.configure({ voiceEnabled: true, earconsEnabled: true, hapticsEnabled: true });
       dataLayer.saveSettings({
         lowVisionMode: true,
         voiceGuidance: true,
         audioCues: true,
         hapticFeedback: true,
-        ...(canUseSpeechRec ? { voiceCommandsEnabled: true } : {}),
       });
       accessibilityAudio.vibrate('zoneEnter', true);
       accessibilityAudio.playAligned(true);
-      accessibilityAudio.speak('Low Vision Mode enabled. Voice guidance and voice commands active.', {
+      accessibilityAudio.speak('Low Vision Mode enabled. Voice and audio guidance active.', {
         priority: 'high',
         force: true,
       });
-      announceSR('Low Vision Mode enabled with voice guidance and voice commands.');
+      announceSR('Low Vision Mode enabled with voice and audio guidance.');
     } else {
       dataLayer.saveSettings({ lowVisionMode: false });
       accessibilityAudio.vibrate('tap');
@@ -178,37 +169,6 @@ export default function App() {
   const handleToggleVoiceGuidance = useCallback(() => {
     handleVoiceGuidanceChange(!voiceGuidance);
   }, [handleVoiceGuidanceChange, voiceGuidance]);
-
-  const handleVoiceCommandsChange = useCallback(
-    (enabled) => {
-      const next = Boolean(enabled);
-      setVoiceCommandsEnabled(next);
-      dataLayer.saveSettings({ voiceCommandsEnabled: next });
-      accessibilityAudio.vibrate('tap');
-      if (next && !isVoiceRecognitionSupported()) {
-        const unsupportedMsg =
-          'Voice commands are not supported in this browser. Please open ARmonize in Google Chrome or Microsoft Edge.';
-        announceSR(unsupportedMsg, true);
-        accessibilityAudio.speak(unsupportedMsg, { priority: 'high', force: true });
-        return;
-      }
-      announceSR(
-        next
-          ? 'Hands-free voice commands listening. Say next chord, play G major, strum, or help.'
-          : 'Hands-free voice commands stopped.'
-      );
-      if (next) {
-        accessibilityAudio.speak('Voice commands ready.', { priority: 'high', force: true });
-      } else {
-        accessibilityAudio.speak('Voice commands off.', { priority: 'high' });
-      }
-    },
-    [announceSR]
-  );
-
-  const handleToggleVoiceCommands = useCallback(() => {
-    handleVoiceCommandsChange(!voiceCommandsEnabled);
-  }, [handleVoiceCommandsChange, voiceCommandsEnabled]);
 
   const handleAudioCuesChange = useCallback((enabled) => {
     const next = Boolean(enabled);
@@ -1084,7 +1044,7 @@ export default function App() {
     [setInstrument, applySavedElectricPedals, announceSR]
   );
 
-  // ── Repeat Active Chord & Finger Tip Aloud (Voice "Repeat" or Key: R) ───────
+  // ── Repeat Active Chord & Finger Tip Aloud (Key: R) ─────────────────────────
   const handleRepeatStatus = useCallback(() => {
     const chordName = activeChord?.name || activeChordId;
     const tipText = activeChord?.tip ? ` ${activeChord.tip}` : '';
@@ -1094,165 +1054,6 @@ export default function App() {
     accessibilityAudio.vibrate('tap');
     accessibilityAudio.speak(fullText, { priority: 'high', force: true });
   }, [activeChord, activeChordId, currentInstrument, announceSR]);
-
-  // ── Hands-Free Voice Command Execution (Phase 3 HCI) ────────────────────────
-  const handleVoiceCommand = useCallback(
-    async (cmd) => {
-      if (!cmd) return;
-      await initAudio();
-      switch (cmd.type) {
-        case 'START_AR': {
-          setShowWelcome(false);
-          if (viewMode !== 'simulator') {
-            setViewMode('simulator');
-          }
-          if (!isCameraOn && !stream) {
-            startStream(activeCameraId);
-          }
-          announceSR('AR guitar simulator started');
-          accessibilityAudio.speak('AR simulator started', { priority: 'high' });
-          break;
-        }
-        case 'NEXT_CHORD': {
-          const idx = chords.findIndex((c) => c.id === activeChordId);
-          handleSelectChord(chords[(idx + 1) % chords.length].id);
-          break;
-        }
-        case 'PREV_CHORD': {
-          const idx = chords.findIndex((c) => c.id === activeChordId);
-          handleSelectChord(chords[(idx - 1 + chords.length) % chords.length].id);
-          break;
-        }
-        case 'SELECT_CHORD': {
-          if (getChordById(cmd.chordId)) {
-            handleSelectChord(cmd.chordId);
-          }
-          break;
-        }
-        case 'SELECT_AND_STRUM': {
-          if (cmd.chordId && getChordById(cmd.chordId)) {
-            setActiveChordId(cmd.chordId);
-            handleDirectStrum(cmd.direction || 'down', 0.9, cmd.chordId);
-            const chordName = getChordById(cmd.chordId)?.name || cmd.chordId;
-            const msg = cmd.reply || `Playing ${chordName}`;
-            announceSR(msg);
-            if (cmd.fromAI || voiceGuidance) {
-              accessibilityAudio.speak(msg, { priority: 'high', force: Boolean(cmd.fromAI) });
-            }
-          }
-          break;
-        }
-        case 'STRUM': {
-          handleDirectStrum(cmd.direction || 'down', 0.9);
-          announceSR(`Strummed ${activeChord?.name || activeChordId} ${cmd.direction || 'down'}`);
-          break;
-        }
-        case 'PLAY_DRILL': {
-          setIsPlaying(true);
-          announceSR('Drill started');
-          accessibilityAudio.speak('Drill started', { priority: 'high' });
-          break;
-        }
-        case 'PAUSE_DRILL': {
-          setIsPlaying(false);
-          announceSR('Drill paused');
-          accessibilityAudio.speak('Drill paused', { priority: 'high' });
-          break;
-        }
-        case 'TEMPO_DELTA': {
-          setBpm((prev) => {
-            const next = Math.max(40, Math.min(220, prev + cmd.delta));
-            announceSR(`Tempo ${next} beats per minute`);
-            accessibilityAudio.speak(`Tempo ${next} BPM`, { priority: 'high' });
-            return next;
-          });
-          break;
-        }
-        case 'SET_TEMPO': {
-          if (typeof cmd.bpm === 'number') {
-            const next = Math.max(40, Math.min(220, Math.round(cmd.bpm)));
-            setBpm(next);
-            const msg = cmd.reply || `Tempo set to ${next} BPM`;
-            announceSR(msg);
-            accessibilityAudio.speak(msg, { priority: 'high', force: Boolean(cmd.fromAI) });
-          }
-          break;
-        }
-        case 'SET_INSTRUMENT': {
-          handleInstrumentChange(cmd.instrumentId);
-          break;
-        }
-        case 'VOLUME_DELTA': {
-          const nextVol = Math.max(0.1, Math.min(1.0, Number((volume + cmd.delta).toFixed(2))));
-          setVolume(nextVol);
-          dataLayer.saveSettings({ volume: nextVol });
-          const pct = Math.round(nextVol * 100);
-          announceSR(`Volume ${pct} percent`);
-          accessibilityAudio.speak(`Volume ${pct} percent`, { priority: 'high' });
-          break;
-        }
-        case 'SET_LOW_VISION': {
-          handleLowVisionChange(cmd.enabled);
-          break;
-        }
-        case 'REPEAT_STATUS': {
-          handleRepeatStatus();
-          break;
-        }
-        case 'HELP': {
-          const helpMsg =
-            cmd.reply ||
-            'Available voice commands: next chord, previous chord, play G major, strum, acoustic, electric, louder, quieter, start drill, pause, or repeat.';
-          announceSR(helpMsg);
-          accessibilityAudio.speak(helpMsg, { priority: 'high', force: true });
-          break;
-        }
-        case 'SPEAK_ONLY': {
-          if (cmd.reply) {
-            announceSR(cmd.reply);
-            accessibilityAudio.speak(cmd.reply, { priority: 'high', force: true });
-          }
-          break;
-        }
-        default:
-          break;
-      }
-    },
-    [
-      initAudio,
-      activeChordId,
-      activeChord,
-      handleSelectChord,
-      handleDirectStrum,
-      handleInstrumentChange,
-      volume,
-      setVolume,
-      handleLowVisionChange,
-      handleRepeatStatus,
-      announceSR,
-      viewMode,
-      isCameraOn,
-      stream,
-      startStream,
-      activeCameraId,
-      voiceGuidance,
-    ]
-  );
-
-  const voiceCommands = useVoiceCommands({
-    enabled: voiceCommandsEnabled,
-    onCommand: handleVoiceCommand,
-    appContext: {
-      activeChordId,
-      activeChordName: activeChord?.name || activeChordId,
-      activeChordTip: activeChord?.tip || '',
-      instrumentId,
-      bpm,
-      volume,
-      lowVisionMode,
-      viewMode,
-    },
-  });
 
   // ── Tab Handler ─────────────────────────────────────────────────────────────
   const handleTabChange = useCallback(
@@ -1365,8 +1166,6 @@ export default function App() {
         handleToggleLowVision();
       } else if (e.key === 'v' || e.key === 'V') {
         handleToggleVoiceGuidance();
-      } else if (e.key === 'm' || e.key === 'M') {
-        handleToggleVoiceCommands();
       } else if (e.key === 'r' || e.key === 'R') {
         handleRepeatStatus();
       }
@@ -1385,7 +1184,6 @@ export default function App() {
     handleExitAssessment,
     handleToggleLowVision,
     handleToggleVoiceGuidance,
-    handleToggleVoiceCommands,
     handleRepeatStatus,
   ]);
 
@@ -1431,9 +1229,6 @@ export default function App() {
           onColorBlindSelect={handleColorBlindModeChange}
           lowVisionMode={lowVisionMode}
           onLowVisionToggle={handleToggleLowVision}
-          voiceCommandsEnabled={voiceCommandsEnabled}
-          voiceCommandsState={voiceCommands}
-          onVoiceCommandsToggle={handleToggleVoiceCommands}
         />
         <InstallPWABanner
           showInstallBanner={showInstallBanner}
@@ -1620,192 +1415,6 @@ export default function App() {
                 </span>
               </button>
             )}
-            {/* Always-Visible Hands-Free Voice Command Mic Pill (1-tap toggle + live hearing & transcript) */}
-            <button
-              type="button"
-              role="switch"
-              aria-checked={voiceCommandsEnabled}
-              onClick={() => {
-                if (voiceCommandsEnabled && voiceCommands.error) {
-                  voiceCommands.retry();
-                } else {
-                  handleToggleVoiceCommands();
-                }
-              }}
-              aria-label={
-                voiceCommandsEnabled
-                  ? voiceCommands.error
-                    ? `Voice command error: ${voiceCommands.error}. Click to retry.`
-                    : 'Voice commands listening. Click to turn off.'
-                  : 'Enable hands-free voice commands'
-              }
-              title={
-                voiceCommandsEnabled
-                  ? 'Hands-Free Voice Commands Active (Click to turn off, or press M)'
-                  : 'Turn ON Hands-Free Voice Commands (Say "Next chord", "Strum", "Play G Major" — Key: M)'
-              }
-              className={`glass-panel flex items-center gap-2 px-3 py-1.5 border shadow-xl text-[11px] font-bold tracking-wide transition-all ${
-                !voiceCommandsEnabled
-                  ? theme === 'light'
-                    ? 'border-slate-900/15 bg-white/85 text-slate-700 hover:text-slate-950'
-                    : 'border-white/15 bg-black/65 text-zinc-300 hover:text-white'
-                  : voiceCommands.error
-                    ? 'border-rose-400 bg-rose-950/90 text-rose-200'
-                    : voiceCommands.isHearing
-                      ? 'border-[#00FF7F] bg-emerald-950/95 text-[#00FF7F] shadow-[0_0_16px_rgba(0,255,127,0.45)]'
-                      : 'border-emerald-400 bg-black/85 text-emerald-300'
-              }`}
-            >
-              {!voiceCommandsEnabled || voiceCommands.error ? (
-                <MicOff
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    voiceCommandsEnabled && voiceCommands.error ? 'text-rose-400' : 'text-zinc-400'
-                  }`}
-                  aria-hidden="true"
-                />
-              ) : (
-                <Mic
-                  className={`w-3.5 h-3.5 text-emerald-400 shrink-0 ${
-                    voiceCommands.isHearing ? 'scale-125 text-[#00FF7F]' : voiceCommands.isListening ? 'animate-pulse' : ''
-                  } transition-transform`}
-                  aria-hidden="true"
-                />
-              )}
-              <span className="max-w-[220px] truncate">
-                {!voiceCommandsEnabled
-                  ? 'Voice Mic: Off'
-                  : voiceCommands.error
-                    ? 'Mic Error • Retry'
-                    : voiceCommands.isAIThinking
-                      ? 'AI Thinking...'
-                      : voiceCommands.lastCommandLabel
-                        ? `✓ ${voiceCommands.lastCommandLabel}`
-                        : voiceCommands.mode === 'ai-auto'
-                          ? voiceCommands.isAIRecording
-                            ? '● Hearing you...'
-                            : voiceCommands.lastTranscript
-                              ? `AI: "${voiceCommands.lastTranscript}"`
-                              : voiceCommands.isListening
-                                ? 'AI Mic ON • Speak now'
-                                : 'Starting AI Mic...'
-                          : voiceCommands.mode === 'pulse'
-                            ? voiceCommands.isHearing
-                              ? 'PULSE DETECTED!'
-                              : 'Offline Voice/Clap ON'
-                            : voiceCommands.lastTranscript
-                              ? `Heard: "${voiceCommands.lastTranscript}"`
-                              : voiceCommands.isHearing
-                                ? 'Hearing voice...'
-                                : voiceCommands.isListening
-                                  ? 'Speak: "Strum" / "Next"'
-                                  : 'Starting Mic...'}
-              </span>
-              {voiceCommandsEnabled &&
-                (voiceCommands.mode === 'ai-auto' || voiceCommands.mode === 'pulse') &&
-                !voiceCommands.error && (
-                  <span className="w-9 h-2 rounded-full bg-white/15 overflow-hidden shrink-0" aria-hidden="true">
-                    <span
-                      className={`block h-full transition-all duration-75 ${
-                        voiceCommands.isAIRecording ? 'bg-rose-400' : 'bg-[#00FF7F]'
-                      }`}
-                      style={{ width: `${Math.max(10, Math.round(voiceCommands.micLevel * 100))}%` }}
-                    />
-                  </span>
-                )}
-            </button>
-
-            {/* Multimodal Gemini AI Direct Voice Button (shown for Setup or manual Tap-to-Talk when Hands-Free AI Mic isn't already active) */}
-            {!(voiceCommandsEnabled && voiceCommands.mode === 'ai-auto') && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (!voiceCommands.aiStatus?.ready && !voiceCommands.isAIRecording) {
-                    setShowSettings(true);
-                    return;
-                  }
-                  voiceCommands.toggleAIRecording();
-                }}
-                aria-pressed={voiceCommands.isAIRecording}
-                title={
-                  voiceCommands.aiStatus?.ready
-                    ? 'Tap to speak naturally in Tagalog, Taglish, or English to Gemini AI (tap again to send)'
-                    : 'Set up Gemini 2.5 Flash Voice AI in Settings (understands natural Tagalog/Taglish audio directly!)'
-                }
-                className={`glass-panel flex items-center gap-1.5 px-3 py-1.5 border shadow-xl text-[11px] font-bold tracking-wide transition-all ${
-                  voiceCommands.isAIRecording
-                    ? 'border-rose-400 bg-rose-600/90 text-white shadow-[0_0_16px_rgba(244,63,94,0.6)] animate-pulse'
-                    : voiceCommands.isAIThinking
-                      ? 'border-amber-400 bg-amber-950/90 text-amber-200'
-                      : voiceCommands.aiStatus?.ready
-                        ? 'border-purple-400/75 bg-purple-950/80 text-purple-200 hover:text-white'
-                        : theme === 'light'
-                          ? 'border-slate-900/15 bg-white/85 text-slate-700 hover:text-slate-950'
-                          : 'border-white/15 bg-black/65 text-zinc-300 hover:text-white'
-                }`}
-              >
-                <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="whitespace-nowrap">
-                  {voiceCommands.isAIRecording
-                    ? '● Recording... Tap to Send'
-                    : voiceCommands.isAIThinking
-                      ? 'AI Thinking...'
-                      : voiceCommands.aiStatus?.ready
-                        ? 'Ask AI Voice'
-                        : 'Setup AI Voice'}
-                </span>
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Actionable Voice Command / AI Diagnostic Banner */}
-        {(voiceCommands.error || voiceCommands.aiMessage) && (
-          <div
-            role={voiceCommands.error ? 'alert' : 'status'}
-            onPointerDown={(e) => e.stopPropagation()}
-            className={`pointer-events-auto absolute top-[11rem] md:top-[6.75rem] left-1/2 -translate-x-1/2 z-40 flex flex-col sm:flex-row items-start sm:items-center gap-2.5 px-4 py-3 rounded-2xl border-2 text-white shadow-2xl max-w-[94vw] sm:max-w-xl text-xs font-semibold ${
-              voiceCommands.error
-                ? 'bg-rose-950/95 border-rose-400'
-                : 'bg-black/95 border-purple-400'
-            }`}
-          >
-            <div className="flex items-start gap-2 flex-1">
-              {voiceCommands.error ? (
-                <MicOff className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" aria-hidden="true" />
-              ) : (
-                <Sparkles className="w-4 h-4 text-purple-300 shrink-0 mt-0.5" aria-hidden="true" />
-              )}
-              <span className="leading-snug">{voiceCommands.error || voiceCommands.aiMessage}</span>
-            </div>
-            {voiceCommands.error && (
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                {voiceCommands.canUsePulseFallback && (
-                  <button
-                    type="button"
-                    onClick={() => voiceCommands.enablePulseFallback()}
-                    className="px-3 py-1.5 rounded-lg bg-emerald-400 text-black font-extrabold hover:bg-emerald-300 shrink-0"
-                  >
-                    Offline Voice/Clap Mode
-                  </button>
-                )}
-                {voiceCommands.isSupported && (
-                  <button
-                    type="button"
-                    onClick={() => voiceCommands.retry()}
-                    className="px-2.5 py-1.5 rounded-lg bg-white text-black font-bold hover:opacity-90 shrink-0"
-                  >
-                    Retry
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => handleVoiceCommandsChange(false)}
-                  className="px-2 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white font-bold shrink-0"
-                >
-                  Close
-                </button>
-              </div>
-            )}
           </div>
         )}
 
@@ -1858,10 +1467,6 @@ export default function App() {
             onLowVisionToggle={handleToggleLowVision}
             voiceGuidance={voiceGuidance}
             onVoiceGuidanceToggle={handleToggleVoiceGuidance}
-            voiceCommandsEnabled={voiceCommandsEnabled}
-            voiceCommandsListening={voiceCommands.isListening}
-            voiceCommandsSupported={voiceCommands.isSupported}
-            onVoiceCommandsToggle={handleToggleVoiceCommands}
             onGuideClick={() => setShowGuide(true)}
             onHomeClick={handleReturnHome}
             onSettingsClick={() => setShowSettings(true)}
@@ -2027,7 +1632,6 @@ export default function App() {
           audioCues,
           hapticFeedback,
           voiceRate,
-          voiceCommandsEnabled,
         }}
         onSettingsChange={(newSettings) => {
           if (newSettings.instrument) handleInstrumentChange(newSettings.instrument);
@@ -2060,9 +1664,6 @@ export default function App() {
           if (newSettings.voiceRate !== undefined) {
             handleVoiceRateChange(newSettings.voiceRate);
           }
-          if (newSettings.voiceCommandsEnabled !== undefined) {
-            handleVoiceCommandsChange(newSettings.voiceCommandsEnabled);
-          }
           if (
             !newSettings.theme &&
             !newSettings.colorBlindMode &&
@@ -2071,8 +1672,7 @@ export default function App() {
             newSettings.voiceGuidance === undefined &&
             newSettings.audioCues === undefined &&
             newSettings.hapticFeedback === undefined &&
-            newSettings.voiceRate === undefined &&
-            newSettings.voiceCommandsEnabled === undefined
+            newSettings.voiceRate === undefined
           ) {
             dataLayer.saveSettings(newSettings);
           }
@@ -2081,7 +1681,6 @@ export default function App() {
           await initAudio();
           await accessibilityAudio.runSelfTest();
         }}
-        voiceCommandsState={voiceCommands}
         availableCameras={availableCameras}
         currentCameraId={activeCameraId}
         onCameraChange={switchCamera}

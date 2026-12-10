@@ -1,9 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
-import { processVoiceAIRequest } from './api/voice-ai.js';
 
 const ACOUSTIC_NOTES = ['E2', 'A2', 'D3', 'G3', 'B3', 'E4'];
 
@@ -61,59 +60,10 @@ function samplesManifestPlugin() {
   };
 }
 
-function voiceAiDevPlugin(env) {
-  return {
-    name: 'armonize-voice-ai-dev',
-    configureServer(server) {
-      server.middlewares.use('/api/voice-ai', async (req, res) => {
-        res.setHeader('Content-Type', 'application/json');
-        res.setHeader('Cache-Control', 'no-store');
-
-        if (req.method === 'GET') {
-          const configured = Boolean((env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY || '').trim());
-          res.statusCode = 200;
-          res.end(JSON.stringify({ ok: true, configured, model: 'gemini-2.5-flash' }));
-          return;
-        }
-
-        if (req.method !== 'POST') {
-          res.statusCode = 405;
-          res.end(JSON.stringify({ ok: false, error: 'Method not allowed' }));
-          return;
-        }
-
-        try {
-          const chunks = [];
-          for await (const chunk of req) {
-            chunks.push(chunk);
-          }
-          const rawBody = Buffer.concat(chunks).toString('utf8');
-          const body = rawBody ? JSON.parse(rawBody) : {};
-
-          const { status, payload } = await processVoiceAIRequest({
-            body,
-            headers: req.headers,
-            env,
-          });
-          res.statusCode = status;
-          res.end(JSON.stringify(payload));
-        } catch (err) {
-          res.statusCode = 500;
-          res.end(JSON.stringify({ ok: false, error: err?.message || 'Invalid JSON body' }));
-        }
-      });
-    },
-  };
-}
-
-export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, process.cwd(), '');
-
-  return {
+export default defineConfig({
   plugins: [
     react(),
     samplesManifestPlugin(),
-    voiceAiDevPlugin(env),
     VitePWA({
       registerType: 'autoUpdate',
       devOptions: {
@@ -169,5 +119,4 @@ export default defineConfig(({ mode }) => {
       ignored: ['**/*.docx', '**/~$*'],
     },
   },
-  };
 });

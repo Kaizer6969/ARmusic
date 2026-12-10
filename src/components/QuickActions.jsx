@@ -20,8 +20,6 @@ import {
   Contrast,
   Volume2,
   VolumeX,
-  Mic,
-  MicOff,
 } from 'lucide-react';
 import { getColorBlindPalette } from '../services/colorBlindConfig';
 
@@ -43,10 +41,6 @@ export function QuickActions({
   onLowVisionToggle,
   voiceGuidance = false,
   onVoiceGuidanceToggle,
-  voiceCommandsEnabled = false,
-  voiceCommandsListening = false,
-  voiceCommandsSupported = true,
-  onVoiceCommandsToggle,
   theme = 'dark',
   onThemeToggle,
   onGuideClick,
@@ -295,39 +289,6 @@ export function QuickActions({
               </span>
               <span className="text-[10px] font-mono uppercase opacity-90">
                 {voiceGuidance ? 'On (V)' : 'Off'}
-              </span>
-            </button>
-          )}
-
-          {/* Hands-Free Voice Commands Toggle */}
-          {onVoiceCommandsToggle && (
-            <button
-              type="button"
-              onClick={onVoiceCommandsToggle}
-              role="switch"
-              aria-checked={voiceCommandsEnabled}
-              className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold transition-colors ${
-                voiceCommandsEnabled
-                  ? 'bg-emerald-500/20 border border-emerald-400/60 text-emerald-200'
-                  : 'bg-white/5 hover:bg-white/10 text-zinc-300 border border-transparent'
-              }`}
-            >
-              <span className="flex items-center gap-2">
-                {voiceCommandsEnabled ? (
-                  <Mic className="w-3.5 h-3.5 text-emerald-400" />
-                ) : (
-                  <MicOff className="w-3.5 h-3.5 text-zinc-400" />
-                )}
-                <span>Voice Cmds</span>
-              </span>
-              <span className="text-[10px] font-mono uppercase opacity-90">
-                {!voiceCommandsSupported
-                  ? 'Chrome/Edge'
-                  : voiceCommandsEnabled
-                    ? voiceCommandsListening
-                      ? 'Live'
-                      : 'On (M)'
-                    : 'Off'}
               </span>
             </button>
           )}

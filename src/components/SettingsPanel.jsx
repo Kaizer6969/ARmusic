@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useRef } from 'react';
 import {
   X,
   Volume2,
@@ -16,14 +16,10 @@ import {
   Radio,
   Vibrate,
   Play,
-  Mic,
-  MicOff,
-  Sparkles,
 } from 'lucide-react';
 import { INSTRUMENTS } from '../services/instrumentConfig';
 import { COLOR_BLIND_MODES, COLOR_BLIND_MODE_ORDER } from '../services/colorBlindConfig';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import { getSavedClientGeminiKey, saveClientGeminiKey } from '../services/aiVoiceAssistant';
 
 export function SettingsPanel({
   isOpen,
@@ -34,13 +30,10 @@ export function SettingsPanel({
   currentCameraId = '',
   onCameraChange,
   onTestAccessibilityAudio,
-  voiceCommandsState = null,
   className = '',
 }) {
   const dialogRef = useRef(null);
   useFocusTrap(isOpen, dialogRef, onClose);
-  const [geminiKeyInput, setGeminiKeyInput] = useState(() => getSavedClientGeminiKey());
-  const [geminiKeySavedMsg, setGeminiKeySavedMsg] = useState('');
 
   if (!isOpen) return null;
 
@@ -56,8 +49,6 @@ export function SettingsPanel({
   const audioCues = Boolean(settings.audioCues);
   const hapticFeedback = settings.hapticFeedback !== undefined ? Boolean(settings.hapticFeedback) : true;
   const voiceRate = typeof settings.voiceRate === 'number' ? settings.voiceRate : 1.05;
-  const voiceCommandsEnabled = Boolean(settings.voiceCommandsEnabled);
-  const isVoiceCmdSupported = voiceCommandsState?.isSupported ?? true;
 
   return (
     <div
@@ -302,115 +293,6 @@ export function SettingsPanel({
                   {hapticFeedback ? 'ON' : 'OFF'}
                 </span>
               </button>
-
-              {/* Hands-Free Voice Commands (Web Speech Recognition) */}
-              <button
-                type="button"
-                role="switch"
-                aria-checked={voiceCommandsEnabled}
-                disabled={!isVoiceCmdSupported}
-                onClick={() =>
-                  onSettingsChange({ voiceCommandsEnabled: !voiceCommandsEnabled })
-                }
-                className={`w-full flex items-center justify-between gap-3 p-3 rounded-xl border text-left transition-all ${
-                  !isVoiceCmdSupported
-                    ? 'bg-white/5 border-white/10 text-zinc-500 opacity-60 cursor-not-allowed'
-                    : voiceCommandsEnabled
-                      ? 'bg-crimson/20 border-crimson text-white'
-                      : 'bg-white/5 border-white/10 text-zinc-300 hover:bg-white/10'
-                }`}
-              >
-                <div className="flex items-start gap-2.5 min-w-0">
-                  {voiceCommandsEnabled ? (
-                    <Mic className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
-                  ) : (
-                    <MicOff className="w-4 h-4 text-zinc-400 shrink-0 mt-0.5" aria-hidden="true" />
-                  )}
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold">
-                      Hands-Free Voice Commands{' '}
-                      <span className="font-mono text-[10px] opacity-75">(Key: M)</span>
-                    </div>
-                    <p className="text-[11px] text-zinc-400 mt-0.5 leading-snug">
-                      {!isVoiceCmdSupported
-                        ? 'Speech Recognition is not supported in this browser (try Chrome or Edge).'
-                        : 'Say "Next chord", "Play G Major", "Strum", "Electric guitar", "Louder", or "Repeat" while hands are raised.'}
-                    </p>
-                    {voiceCommandsState?.error && (
-                      <p className="text-[11px] text-rose-400 font-semibold mt-1">
-                        {voiceCommandsState.error}
-                      </p>
-                    )}
-                  </div>
-                </div>
-                <span className="text-[10px] font-mono font-bold uppercase px-2 py-1 rounded-md bg-white/10 shrink-0">
-                  {!isVoiceCmdSupported
-                    ? 'N/A'
-                    : voiceCommandsEnabled
-                      ? voiceCommandsState?.isListening
-                        ? 'LIVE'
-                        : 'ON'
-                      : 'OFF'}
-                </span>
-              </button>
-
-              {/* Multimodal Gemini 2.5 Flash Voice AI Setup (Tagalog / Taglish / English Native Audio) */}
-              <div className="p-3 rounded-xl bg-white/5 border border-white/15 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="w-4 h-4 text-purple-400 shrink-0" aria-hidden="true" />
-                    <span className="text-xs font-bold text-white">
-                      Gemini Voice AI (Tagalog / Taglish)
-                    </span>
-                  </div>
-                  <span
-                    className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
-                      voiceCommandsState?.aiStatus?.ready
-                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50'
-                        : 'bg-amber-500/15 text-amber-300 border-amber-400/40'
-                    }`}
-                  >
-                    {voiceCommandsState?.aiStatus?.ready ? 'AI READY' : 'LOCAL NLU ONLY'}
-                  </span>
-                </div>
-                <p className="text-[11px] text-zinc-400 leading-snug">
-                  {voiceCommandsState?.aiStatus?.serverConfigured
-                    ? 'Connected via server GEMINI_API_KEY. Use "Ask AI Voice" to speak naturally in Tagalog, Taglish, or English (e.g. "patugtugin mo yung C major" or "paano pindutin to?").'
-                    : 'Understands conversational Tagalog/Taglish locally. Add a free Google AI Studio Gemini API Key (here or as GEMINI_API_KEY in .env.local) for direct-audio AI listening & guitar coaching.'}
-                </p>
-
-                {!voiceCommandsState?.aiStatus?.serverConfigured && (
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="password"
-                      value={geminiKeyInput}
-                      onChange={(e) => setGeminiKeyInput(e.target.value)}
-                      placeholder="Paste Gemini API Key (AIza...)"
-                      aria-label="Gemini API Key for Voice AI"
-                      className="flex-1 min-w-0 bg-black/60 border border-white/20 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-crimson"
-                    />
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const trimmed = geminiKeyInput.trim();
-                        saveClientGeminiKey(trimmed);
-                        if (voiceCommandsState?.refreshAIStatus) {
-                          await voiceCommandsState.refreshAIStatus();
-                        }
-                        if (trimmed) {
-                          // Automatically turn ON Hands-Free Voice AI Mic right when key is saved
-                          onSettingsChange({ voiceCommandsEnabled: true });
-                        }
-                        setGeminiKeySavedMsg(trimmed ? 'Saved • Mic ON!' : 'Cleared');
-                        setTimeout(() => setGeminiKeySavedMsg(''), 2500);
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-crimson text-on-accent text-xs font-bold hover:opacity-90 shrink-0"
-                    >
-                      {geminiKeySavedMsg || 'Save'}
-                    </button>
-                  </div>
-                )}
-              </div>
 
               {/* One-Tap Self-Test Button */}
               {onTestAccessibilityAudio && (
