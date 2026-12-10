@@ -205,7 +205,8 @@ export default function App() {
   const [skillLevel, setSkillLevel] = useState(initialSettings?.skillLevel || null);
   const [showSkillOnboarding, setShowSkillOnboarding] = useState(false);
   const [skillOnboardingMode, setSkillOnboardingMode] = useState('question');
-  const [autoChordEnabled, setAutoChordEnabled] = useState(false);
+  const [autoChordEnabled, setAutoChordEnabled] = useState(true);
+  const liveFretboardChordRef = useRef(null);
   const [anchorMode, setAnchorMode] = useState('fixed'); // 'fixed' (locked guitar) | 'dynamic' (follows hands)
   const [metronomeEnabled, setMetronomeEnabled] = useState(true);
   const [completedLessons, setCompletedLessons] = useState(initialProgress?.completedLessons || []);
@@ -704,8 +705,14 @@ export default function App() {
         timestamp,
       } = strumEvent;
 
+      // Priority 1: Live basic chord formed by fingertips on the AR fretboard (G, C, D, Em, Am, E, A, Dm)
+      // Priority 2: Fallback to 1–4 finger sign from HandTrackingService
+      const fretChord = liveFretboardChordRef.current;
+      const resolvedChordId = fretChord?.id || detectedChordId;
+      const resolvedIsMuted = !resolvedChordId && Boolean(isMuted || !detectedChordId);
+
       // Closed fist or no fretting hand -> Muted percussive string slap ("chk")
-      if (isMuted || !detectedChordId) {
+      if (resolvedIsMuted || !resolvedChordId) {
         playMutedStrum(direction, velocity);
         accessibilityAudio.announceStrumOutcome({ isCorrect: false, isMuted: true });
         setLastStrumFeedback({
@@ -729,7 +736,7 @@ export default function App() {
         return;
       }
 
-      const playedChord = getChordById(detectedChordId) || activeChord;
+      const playedChord = getChordById(resolvedChordId) || activeChord;
       if (!playedChord || !playedChord.strings) return;
 
       if (isChordStrum) {
@@ -905,14 +912,27 @@ export default function App() {
     };
   }, [isPlaying, bpm, activeLesson, handleSelectChord, metronomeEnabled, playMetronomeClick]);
 
-  // ── Optional Free-Follow Mode (when Auto-Fret toggle is enabled in toolbar) ──
+  // ── Real-Time Fretboard Basic Chord Auto-Sync (G, C, D, Em, Am, E, A, Dm) ──
+  const handleFretboardChordDetected = useCallback(
+    (fretMatch) => {
+      if (!autoChordEnabled || isInteractiveAssessmentView) return;
+      if (fretMatch?.id && fretMatch.id !== activeChordId) {
+        handleSelectChord(fretMatch.id);
+      }
+    },
+    [autoChordEnabled, isInteractiveAssessmentView, activeChordId, handleSelectChord]
+  );
+
+  // ── Optional Free-Follow Mode (fallback when using 1-4 finger signs off the fretboard) ──
   useEffect(() => {
-    if (!autoChordEnabled) return;
+    if (!autoChordEnabled || isInteractiveAssessmentView) return;
+    // Never let generic 1-4 finger counts overwrite an active real fretboard fingertip chord!
+    if (liveFretboardChordRef.current?.id) return;
     const detectedId = handData?.detectedChord?.id;
     if (detectedId && detectedId !== activeChordId) {
       handleSelectChord(detectedId);
     }
-  }, [handData?.detectedChord?.id, autoChordEnabled, activeChordId, handleSelectChord]);
+  }, [handData?.detectedChord?.id, autoChordEnabled, isInteractiveAssessmentView, activeChordId, handleSelectChord]);
 
   const savedElectricPedalsRef = useRef(initialSettings?.electricPedals || null);
 
@@ -1244,6 +1264,8 @@ export default function App() {
           onAssessmentEval={handleAssessmentEval}
           onAssessmentFingerDrop={handleAssessmentFingerDrop}
           assessmentResetNonce={assessmentResetNonce}
+          liveFretboardChordRef={liveFretboardChordRef}
+          onFretboardChordDetected={handleFretboardChordDetected}
         />
       </div>
 

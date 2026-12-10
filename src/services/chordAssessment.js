@@ -5,7 +5,7 @@
  * against the AR guitar fretboard's exact 2D transform using MediaPipe landmarks.
  */
 
-import { getChordById } from '../data/chords';
+import { getChordById } from '../data/chords.js';
 
 // ── Constants matching ARView.jsx drawRealisticFretboard ─────────────────────
 export const NECK_JOINT_X = -48;
@@ -968,4 +968,247 @@ export function generateAssessmentReport(attempts = [], modeId = 'beginner', mem
     attempts,
     weakChords,
   };
+}
+
+// ── Real-Time Fingertip-on-Fretboard Basic Chord Recognizer ──────────────────
+// Recognizes ALL 8 essential basic open chords directly from where the player's
+// left-hand fingertips (Index 1, Middle 2, Ring 3, Pinky 4) sit on the AR fretboard.
+
+export const BASIC_CHORD_IDS = ['G', 'C', 'D', 'Em', 'Am', 'E', 'A', 'Dm'];
+
+// Alternate natural beginner/guitarist fingerings for common basic chords
+// Format: chordId -> array of variant target lists: [{ fingerKey, fret, stringIndex }]
+const ALTERNATE_BASIC_FINGERINGS = {
+  Em: [
+    // Many beginners play Em with Index (1) & Middle (2) on Fret 2 A & D
+    [
+      { fingerKey: 'index', fret: 2, stringIndex: 1 },
+      { fingerKey: 'middle', fret: 2, stringIndex: 2 },
+    ],
+  ],
+  G: [
+    // Classic 3-finger alternative: Middle (2) on A fret 2, Ring (3) on Low E fret 3, Pinky (4) on High e fret 3
+    [
+      { fingerKey: 'middle', fret: 2, stringIndex: 1 },
+      { fingerKey: 'ring', fret: 3, stringIndex: 0 },
+      { fingerKey: 'pinky', fret: 3, stringIndex: 5 },
+    ],
+  ],
+  A: [
+    // Alternative A Major using Middle, Ring, Pinky stacked on Fret 2 D, G, B
+    [
+      { fingerKey: 'middle', fret: 2, stringIndex: 2 },
+      { fingerKey: 'ring', fret: 2, stringIndex: 3 },
+      { fingerKey: 'pinky', fret: 2, stringIndex: 4 },
+    ],
+  ],
+};
+
+function buildBasicChordTemplates(stringCount = 6) {
+  const templates = [];
+  for (const chordId of BASIC_CHORD_IDS) {
+    const chord = getChordById(chordId);
+    if (!chord || !chord.strings) continue;
+
+    // 1. Canonical fingering from chords.js
+    const byFinger = new Map();
+    chord.strings.forEach((strObj, sIdx) => {
+      if (sIdx >= stringCount) return;
+      const { fret, finger } = strObj;
+      if (fret <= 0 || fret > TOTAL_ACTIVE_FRETS || !finger || !FINGER_INFO[finger]) return;
+      const lx = (CACHED_FRET_X[fret - 1] + CACHED_FRET_X[fret]) * 0.5;
+      const ly = -25 + (sIdx / (stringCount - 1 || 1)) * 50;
+      const fingerKey = FINGER_INFO[finger].key;
+      if (!byFinger.has(fingerKey)) {
+        byFinger.set(fingerKey, { fingerKey, fret, stringIndex: sIdx, lx, ly });
+      }
+    });
+
+    const canonicalTargets = Array.from(byFinger.values());
+    if (canonicalTargets.length > 0) {
+      templates.push({
+        id: chord.id,
+        name: chord.name,
+        targets: canonicalTargets,
+      });
+    }
+
+    // 2. Common alternate fingerings
+    const alts = ALTERNATE_BASIC_FINGERINGS[chordId] || [];
+    for (const altList of alts) {
+      const altTargets = altList
+        .filter((t) => t.stringIndex < stringCount && t.fret >= 1 && t.fret <= TOTAL_ACTIVE_FRETS)
+        .map((t) => ({
+          fingerKey: t.fingerKey,
+          fret: t.fret,
+          stringIndex: t.stringIndex,
+          lx: (CACHED_FRET_X[t.fret - 1] + CACHED_FRET_X[t.fret]) * 0.5,
+          ly: -25 + (t.stringIndex / (stringCount - 1 || 1)) * 50,
+        }));
+      if (altTargets.length > 0) {
+        templates.push({
+          id: chord.id,
+          name: chord.name,
+          targets: altTargets,
+        });
+      }
+    }
+  }
+  return templates;
+}
+
+const CACHED_BASIC_TEMPLATES_6 = buildBasicChordTemplates(6);
+
+/**
+ * Detect whether the user's fretting-hand fingertips are forming any of the
+ * 8 basic open guitar chords (`G, C, D, Em, Am, E, A, Dm`) directly on the AR fretboard.
+ *
+ * Returns:
+ *  - `{ id, name, fingers, confidence, isMuted: false, source: 'fretboard' }` when matched
+ *  - `null` when the hand is not on the fretboard or doesn't match a basic chord shape
+ */
+export function recognizeBasicChordFromFingertips(
+  frettingHand,
+  pose,
+  width,
+  height,
+  stringCount = 6
+) {
+  if (!frettingHand?.fingertips || !pose || !width || !height) return null;
+
+  const tips = frettingHand.fingertips;
+  const fingerKeys = ['index', 'middle', 'ring', 'pinky'];
+  const localTips = {};
+
+  for (const key of fingerKeys) {
+    const pt = tips[key];
+    if (pt && typeof pt.x === 'number' && typeof pt.y === 'number') {
+      localTips[key] = screenToGuitarLocal(pt.x, pt.y, pose, width, height);
+    }
+  }
+
+  // Require at least 2 fingertips physically positioned over the active frets (Frets 1–4)
+  const fretMinX = NUT_X - 42;
+  const fretMaxX = CACHED_FRET_X[4] + 45;
+  const fretMinY = -68;
+  const fretMaxY = 68;
+
+  const tipsOnFretboard = fingerKeys.filter((k) => {
+    const p = localTips[k];
+    return p && p.x >= fretMinX && p.x <= fretMaxX && p.y >= fretMinY && p.y <= fretMaxY;
+  });
+
+  if (tipsOnFretboard.length < 2) {
+    return null;
+  }
+
+  // Check for tightly closed fist (all fingertips bunched together in a tiny radius < 18u)
+  // so palm-mute fist gesture still produces Muted ("chk") instead of triggering a chord.
+  const presentPts = fingerKeys.map((k) => localTips[k]).filter(Boolean);
+  if (presentPts.length >= 3) {
+    let maxSpread = 0;
+    for (let i = 0; i < presentPts.length; i++) {
+      for (let j = i + 1; j < presentPts.length; j++) {
+        const d = Math.hypot(presentPts[i].x - presentPts[j].x, presentPts[i].y - presentPts[j].y);
+        if (d > maxSpread) maxSpread = d;
+      }
+    }
+    const ext = frettingHand.extendedFingers || {};
+    const anyExtended = Boolean(ext.index || ext.middle || ext.ring || ext.pinky);
+    if (!anyExtended && maxSpread < 13) {
+      return null;
+    }
+  }
+
+  const templates = stringCount === 6 ? CACHED_BASIC_TEMPLATES_6 : buildBasicChordTemplates(stringCount);
+
+  // Tolerances in guitar local units:
+  // 1 fret ≈ 46u, 1 string spacing = 10u.
+  // Tighter Y scale (14u) cleanly distinguishes chords shifted by 1 string (e.g. E Major vs A Minor).
+  const DX_SCALE = 38;
+  const DY_SCALE = 14.5;
+  const MAX_SINGLE_FINGER_ERR = 1.65;
+  const MAX_COMBINED_SCORE = 1.12;
+
+  // Determine which fingertips are actively resting right on the string bed (for unused-finger disambiguation)
+  const extFlags = frettingHand.extendedFingers || {};
+  const activeStringBedFingers = fingerKeys.filter((k) => {
+    const p = localTips[k];
+    if (!p) return false;
+    const onStrings = p.x >= NUT_X - 18 && p.x <= CACHED_FRET_X[4] + 20 && p.y >= -33 && p.y <= 33;
+    return onStrings && (extFlags[k] !== false || tipsOnFretboard.length >= 3);
+  });
+
+  let bestMatch = null;
+
+  for (const tpl of templates) {
+    const targets = tpl.targets;
+    let sumAbsErr = 0;
+    let maxFingerErr = 0;
+    let missingTip = false;
+
+    const actualPts = [];
+    for (const t of targets) {
+      const actual = localTips[t.fingerKey];
+      if (!actual) {
+        missingTip = true;
+        break;
+      }
+      const dx = actual.x - t.lx;
+      const dy = actual.y - t.ly;
+      const err = Math.hypot(dx / DX_SCALE, dy / DY_SCALE);
+      sumAbsErr += err;
+      if (err > maxFingerErr) maxFingerErr = err;
+      actualPts.push({ actual, target: t });
+    }
+
+    if (missingTip || maxFingerErr > MAX_SINGLE_FINGER_ERR) continue;
+
+    const meanAbsErr = sumAbsErr / targets.length;
+
+    // Centroid-aligned relative shape error (minor forgiveness for uniform small hand offset)
+    const meanDx = actualPts.reduce((s, p) => s + (p.actual.x - p.target.lx), 0) / actualPts.length;
+    const meanDy = actualPts.reduce((s, p) => s + (p.actual.y - p.target.ly), 0) / actualPts.length;
+    const clampedShiftX = Math.max(-22, Math.min(22, meanDx));
+    const clampedShiftY = Math.max(-6, Math.min(6, meanDy));
+
+    let sumRelErr = 0;
+    for (const p of actualPts) {
+      const rdx = p.actual.x - clampedShiftX - p.target.lx;
+      const rdy = p.actual.y - clampedShiftY - p.target.ly;
+      sumRelErr += Math.hypot(rdx / DX_SCALE, rdy / DY_SCALE);
+    }
+    const meanRelErr = sumRelErr / actualPts.length;
+
+    // Extra-finger penalty so 2-finger Em never overrides 3-finger E / Am / C / G / D / A / Dm
+    const targetKeySet = new Set(targets.map((t) => t.fingerKey));
+    let extraOnStringsCount = 0;
+    for (const k of activeStringBedFingers) {
+      if (!targetKeySet.has(k) && k !== 'pinky') {
+        extraOnStringsCount += 1;
+      }
+    }
+
+    const specificityBonus = targets.length >= 3 ? -0.14 : 0;
+    const combinedScore =
+      meanAbsErr * 0.8 + meanRelErr * 0.2 + extraOnStringsCount * 0.36 + specificityBonus;
+
+    if (combinedScore <= MAX_COMBINED_SCORE && (!bestMatch || combinedScore < bestMatch.score)) {
+      const confidence = Math.max(
+        50,
+        Math.min(100, Math.round((1 - Math.max(0, combinedScore) / (MAX_COMBINED_SCORE + 0.35)) * 100))
+      );
+      bestMatch = {
+        id: tpl.id,
+        name: tpl.name,
+        fingers: targets.length,
+        confidence,
+        score: combinedScore,
+        isMuted: false,
+        source: 'fretboard',
+      };
+    }
+  }
+
+  return bestMatch;
 }

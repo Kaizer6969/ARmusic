@@ -6,6 +6,7 @@ import { getChordById } from '../data/chords';
 import {
   evaluateChordPlacement,
   getDefaultDraggedFingers,
+  recognizeBasicChordFromFingertips,
   screenToGuitarLocal,
 } from '../services/chordAssessment';
 import { useARGuidance } from '../hooks/useARGuidance';
@@ -43,6 +44,8 @@ export function ARView({
   onAssessmentEval = null,
   onAssessmentFingerDrop = null,
   assessmentResetNonce = 0,
+  liveFretboardChordRef = null,
+  onFretboardChordDetected = null,
 }) {
   const animFrameRef = useRef(null);
   const vibratingStringsRef = useRef(new Map());
@@ -51,6 +54,9 @@ export function ARView({
   const fpsRef = useRef({ lastTime: performance.now(), frames: 0, fps: 60 });
   const lastReportedStringsRef = useRef([]);
   const lastAssessmentSyncRef = useRef(0);
+  const fretChordBufRef = useRef([]);
+  const stabilizedFretChordRef = useRef({ chord: null, lastMatchTime: 0 });
+  const lastNotifiedFretChordIdRef = useRef(null);
 
   // Live AR lighting & body-to-guitar distance analyzer
   const hasActiveCameraStream = Boolean(isCameraOn && stream);
@@ -127,6 +133,8 @@ export function ARView({
     onAssessmentEval,
     onAssessmentFingerDrop,
     guidanceRef,
+    liveFretboardChordRef,
+    onFretboardChordDetected,
   });
   latestPropsRef.current = {
     handData,
@@ -148,6 +156,8 @@ export function ARView({
     onAssessmentEval,
     onAssessmentFingerDrop,
     guidanceRef,
+    liveFretboardChordRef,
+    onFretboardChordDetected,
   };
 
   // Smooth anti-jitter pose state + tracking hold persistence
@@ -345,6 +355,8 @@ export function ARView({
         assessmentConfig: curAssessmentConfig,
         onAssessmentEval: curOnAssessmentEval,
         guidanceRef: curGuidanceRef,
+        liveFretboardChordRef: curLiveFretboardChordRef,
+        onFretboardChordDetected: curOnFretboardChordDetected,
       } = latestPropsRef.current;
       const curGuidance = curGuidanceRef?.current || null;
 
@@ -580,7 +592,51 @@ export function ARView({
         }
       }
 
-      const detectedSign = curHandData?.detectedChord;
+      // Real-time fingertip-on-fretboard basic chord recognition (G, C, D, Em, Am, E, A, Dm)
+      let stabilizedFretboardChord = null;
+      if (!isAssessmentActive && leftHand) {
+        const rawFretMatch = recognizeBasicChordFromFingertips(
+          leftHand,
+          pose,
+          width,
+          height,
+          stringCount
+        );
+        const rawKey = rawFretMatch?.id || null;
+        const buf = fretChordBufRef.current;
+        buf.push(rawKey);
+        if (buf.length > 5) buf.shift();
+
+        const keyCount = rawKey ? buf.filter((k) => k === rawKey).length : 0;
+        if (rawFretMatch && keyCount >= 3) {
+          stabilizedFretboardChord = rawFretMatch;
+          stabilizedFretChordRef.current = { chord: rawFretMatch, lastMatchTime: now };
+        } else if (
+          stabilizedFretChordRef.current.chord &&
+          now - stabilizedFretChordRef.current.lastMatchTime < 280
+        ) {
+          // Brief grace hold prevents momentary drops while adjusting fingers or strumming
+          stabilizedFretboardChord = stabilizedFretChordRef.current.chord;
+        } else if (!rawKey && buf.filter((k) => k === null).length >= 4) {
+          stabilizedFretChordRef.current = { chord: null, lastMatchTime: 0 };
+        }
+      } else {
+        fretChordBufRef.current = [];
+        stabilizedFretChordRef.current = { chord: null, lastMatchTime: 0 };
+      }
+
+      if (curLiveFretboardChordRef) {
+        curLiveFretboardChordRef.current = stabilizedFretboardChord;
+      }
+      const nextFretId = stabilizedFretboardChord?.id || null;
+      if (nextFretId !== lastNotifiedFretChordIdRef.current) {
+        lastNotifiedFretChordIdRef.current = nextFretId;
+        if (curOnFretboardChordDetected) {
+          curOnFretboardChordDetected(stabilizedFretboardChord);
+        }
+      }
+
+      const detectedSign = stabilizedFretboardChord || curHandData?.detectedChord;
       const hasFrettingHand = Boolean(leftHand);
       const liveDetectedChordObj = detectedSign?.id ? getChordById(detectedSign.id) : null;
       const displayChord = isAssessmentActive
@@ -707,7 +763,7 @@ export function ARView({
       ctx.scale(1 / displayScale, 1 / displayScale);
 
       // 9. Dual Hand Status Badges
-      drawHandsHUD(ctx, clientW, clientH, curHandData, curAnchorMode, palette, isLightBackdrop);
+      drawHandsHUD(ctx, clientW, clientH, curHandData, curAnchorMode, palette, isLightBackdrop, detectedSign);
 
       // 9b. Subtle AR distance alignment brackets around the guitar when user needs to step back / move closer
       if (
@@ -1712,18 +1768,25 @@ export function ARView({
           bannerTextCol = acc >= 60 ? '#FDE68A' : '#FCA5A5';
         }
       } else if (isChordIlluminated && chord) {
+        const isFretDetected = detectedSign?.source === 'fretboard';
         const fingerCount = detectedSign?.fingers || 1;
-        bannerText = isTargetMatch
-          ? `✓ ${chord.name.toUpperCase()} (${fingerCount}F) • TARGET MATCH`
-          : `● ${chord.name.toUpperCase()} (${fingerCount} Finger${fingerCount > 1 ? 's' : ''})`;
-        bannerBorder = isTargetMatch ? '#52B788' : holo.glow;
-        bannerTextCol = isTargetMatch ? '#6EE7B7' : '#F8FAFC';
+        if (isFretDetected) {
+          bannerText = `✓ ${chord.name.toUpperCase()} • DETECTED ON FRETBOARD`;
+          bannerBorder = '#34D399';
+          bannerTextCol = '#6EE7B7';
+        } else {
+          bannerText = isTargetMatch
+            ? `✓ ${chord.name.toUpperCase()} (${fingerCount}F) • TARGET MATCH`
+            : `● ${chord.name.toUpperCase()} (${fingerCount} Finger${fingerCount > 1 ? 's' : ''})`;
+          bannerBorder = isTargetMatch ? '#52B788' : holo.glow;
+          bannerTextCol = isTargetMatch ? '#6EE7B7' : '#F8FAFC';
+        }
       } else if (hasFrettingHand) {
-        bannerText = '✕ MUTED ("chk") • Show 1:C  2:Em  3:G  4:D';
+        bannerText = '✕ MUTED ("chk") • Place fingers on frets for G, C, D, Em, Am, E, A, Dm';
         bannerBorder = 'rgba(248, 113, 113, 0.65)';
         bannerTextCol = '#FCA5A5';
       } else {
-        bannerText = 'Fret Hand Signs:  1:C  •  2:Em  •  3:G  •  4:D  •  Fist:Mute';
+        bannerText = 'Form Basic Chords on Fretboard: G • C • D • Em • Am • E • A • Dm';
       }
 
       ctx.font = 'bold 10px Inter, sans-serif';
@@ -2603,7 +2666,7 @@ export function ARView({
     }
 
     // 10. Dual Hands HUD Status Indicator (responsive for phone, tablet, and desktop)
-    function drawHandsHUD(ctx, w, h, hand, mode, palette, isLightBackdrop = false) {
+    function drawHandsHUD(ctx, w, h, hand, mode, palette, isLightBackdrop = false, detectedOverride = null) {
       ctx.save();
       const hasLeft = !!hand?.frettingHand;
       const hasRight = !!hand?.strummingHand;
@@ -2624,15 +2687,16 @@ export function ARView({
       const idlePillText = isLightBackdrop ? 'rgba(30, 41, 59, 0.85)' : 'rgba(255, 255, 255, 0.5)';
       const activeRightStroke = palette.primaryHex === '#09090B' ? '#FFFFFF' : palette.primaryHex;
 
-      // Left Pill: Fretting Neck & Stabilized Chord Sign
-      const detectedChord = hand?.detectedChord;
+      // Left Pill: Fretting Neck & Stabilized Chord Sign / Fretboard Fingertip Chord
+      const detectedChord = detectedOverride || hand?.detectedChord;
+      const sourceTag = detectedChord?.source === 'fretboard' ? 'FRET' : `${detectedChord?.fingers || 0}F`;
       const fretLabel = hasLeft
         ? (detectedChord?.id
             ? (isNarrow
-                ? `✓ ${detectedChord.id} (${detectedChord.fingers}F)`
-                : `✓ ${detectedChord.name.toUpperCase()} (${detectedChord.fingers}F)`)
+                ? `✓ ${detectedChord.id} (${sourceTag})`
+                : `✓ ${detectedChord.name.toUpperCase()} (${sourceTag})`)
             : (isNarrow ? '✕ MUTED' : '✕ MUTED (FIST)'))
-        : (isNarrow ? '○ 1-4 FINGERS' : '○ SHOW 1-4 FINGERS');
+        : (isNarrow ? '○ FORM CHORD' : '○ FORM CHORD ON NECK');
 
       ctx.fillStyle = hasLeft ? activePillFill : idlePillFill;
       ctx.strokeStyle = hasLeft
