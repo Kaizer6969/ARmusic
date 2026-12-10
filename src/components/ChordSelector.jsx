@@ -83,7 +83,7 @@ export function ChordSelector({
                 <span className={`${lowVisionMode ? 'text-xl font-black' : 'text-base font-bold'} leading-none tracking-tight`}>
                   {chord.id}
                 </span>
-                <span className={`${lowVisionMode ? 'text-[10px] font-bold text-[#FFD600]' : 'text-[9px] text-zinc-400'} truncate max-w-[56px] mt-0.5`}>
+                <span className={`${lowVisionMode ? 'text-[10px] font-bold text-sky-300' : 'text-[9px] text-zinc-400'} truncate max-w-[56px] mt-0.5`}>
                   {chord.category || 'open'}
                 </span>
               </button>

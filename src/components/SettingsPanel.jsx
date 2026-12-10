@@ -12,7 +12,6 @@ import {
   Sun,
   Moon,
   Contrast,
-  Speech,
   Radio,
   Vibrate,
   Play,
@@ -45,10 +44,8 @@ export function SettingsPanel({
   const lowVisionMode = Boolean(settings.lowVisionMode);
   const lowVisionDimmer =
     typeof settings.lowVisionDimmer === 'number' ? settings.lowVisionDimmer : 0.82;
-  const voiceGuidance = Boolean(settings.voiceGuidance);
   const audioCues = Boolean(settings.audioCues);
   const hapticFeedback = settings.hapticFeedback !== undefined ? Boolean(settings.hapticFeedback) : true;
-  const voiceRate = typeof settings.voiceRate === 'number' ? settings.voiceRate : 1.05;
 
   return (
     <div
@@ -116,7 +113,7 @@ export function SettingsPanel({
                   <span>{lowVisionMode ? 'Low Vision Mode Enabled' : 'Enable Low Vision Mode'}</span>
                 </div>
                 <p className="text-[11px] text-zinc-400 mt-1 leading-snug">
-                  High-contrast Yellow/Black UI (15.8:1), dimmed camera background, 3× thicker AR strings, giant chord HUD, and oversized touch buttons. Shortcut: <kbd className="font-mono px-1 py-0.5 rounded bg-white/10 text-zinc-200">L</kbd>
+                  High-contrast Obsidian, Pure White &amp; Sky Cyan UI (WCAG AAA), dimmed camera background, thicker AR strings, giant chord HUD, and clear touch targets. Shortcut: <kbd className="font-mono px-1 py-0.5 rounded bg-white/10 text-zinc-200">L</kbd>
                 </p>
               </div>
               <div
@@ -169,7 +166,7 @@ export function SettingsPanel({
             )}
           </section>
 
-          {/* Audio & Haptic Accessibility Guidance (Phase 2 Non-Visual HCI) */}
+          {/* Audio Radar & Haptic Accessibility Guidance (Non-Visual HCI) */}
           <section aria-labelledby="audio-guidance-heading">
             <div className="flex items-center justify-between mb-2">
               <label
@@ -177,71 +174,16 @@ export function SettingsPanel({
                 className="text-xs font-semibold text-zinc-400 uppercase tracking-wider flex items-center gap-1.5"
               >
                 <Radio className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-                Voice, Audio Radar &amp; Haptics
+                Audio Radar &amp; Haptics
               </label>
-              {(voiceGuidance || audioCues) && (
+              {audioCues && (
                 <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/40">
-                  AUDIO ASSIST ON
+                  AUDIO CUES ON
                 </span>
               )}
             </div>
 
             <div className="space-y-2">
-              {/* Spoken Voice Guidance */}
-              <button
-                type="button"
-                role="switch"
-                aria-checked={voiceGuidance}
-                onClick={() => onSettingsChange({ voiceGuidance: !voiceGuidance })}
-                className={`w-full flex items-center justify-between gap-3 p-3 rounded-xl border text-left transition-all ${
-                  voiceGuidance
-                    ? 'bg-crimson/20 border-crimson text-white'
-                    : 'bg-white/5 border-white/10 text-zinc-300 hover:bg-white/10'
-                }`}
-              >
-                <div className="flex items-start gap-2.5 min-w-0">
-                  <Speech className="w-4 h-4 text-crimson shrink-0 mt-0.5" aria-hidden="true" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold">
-                      Spoken Voice Guidance <span className="font-mono text-[10px] opacity-75">(Key: V)</span>
-                    </div>
-                    <p className="text-[11px] text-zinc-400 mt-0.5 leading-snug">
-                      Speaks chord changes, step-back/closer alignment, room lighting warnings, and strum-ready cues.
-                    </p>
-                  </div>
-                </div>
-                <span className="text-[10px] font-mono font-bold uppercase px-2 py-1 rounded-md bg-white/10 shrink-0">
-                  {voiceGuidance ? 'ON' : 'OFF'}
-                </span>
-              </button>
-
-              {/* Voice Speaking Speed Slider (shown when Voice Guidance is ON) */}
-              {voiceGuidance && (
-                <div className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label
-                      htmlFor="voice-rate-slider"
-                      className="text-[11px] font-semibold text-zinc-300 uppercase tracking-wider"
-                    >
-                      Voice Speaking Speed
-                    </label>
-                    <span className="text-xs font-mono font-bold text-zinc-100">
-                      {voiceRate.toFixed(2)}x
-                    </span>
-                  </div>
-                  <input
-                    id="voice-rate-slider"
-                    type="range"
-                    min="0.8"
-                    max="1.4"
-                    step="0.05"
-                    value={voiceRate}
-                    onChange={(e) => onSettingsChange({ voiceRate: parseFloat(e.target.value) })}
-                    className="w-full accent-crimson cursor-pointer bg-white/15 rounded-lg h-2"
-                  />
-                </div>
-              )}
-
               {/* Tone.js Audio Radar & Earcons */}
               <button
                 type="button"
@@ -302,7 +244,7 @@ export function SettingsPanel({
                   className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold bg-white/10 hover:bg-white/15 border border-white/20 text-white transition-colors"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
-                  <span>Test Voice, Stereo Chime &amp; Haptic Pulse</span>
+                  <span>Test Stereo Chime &amp; Haptic Pulse</span>
                 </button>
               )}
             </div>

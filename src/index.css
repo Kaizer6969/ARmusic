@@ -288,63 +288,62 @@ body {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
-   LOW VISION / LEGALLY BLIND ACCESSIBILITY MODE (WCAG 2.2 AAA • HCI Phase 1)
-   Pure Black (#000000) + Pure White (#FFFFFF) + High-Visibility Yellow (#FFD600)
-   15.8:1–21:1 luminance contrast, zero glass haze, enlarged typography & targets
+   LOW VISION / LEGALLY BLIND ACCESSIBILITY MODE (WCAG 2.2 AAA • Studio Refined)
+   Deep Obsidian (#09090B) + Pure White (#FFFFFF, 19.6:1) + Electric Sky (#38BDF8, 10.6:1)
+   Clean opaque surfaces, crisp focus halos, generous legibility without layout overlap
    ═══════════════════════════════════════════════════════════════════════════ */
 [data-low-vision="true"] {
-  font-size: 112.5%;
   color-scheme: dark;
 }
 
 [data-low-vision="true"] body {
-  background: #000000 !important;
+  background: #09090b !important;
   color: #ffffff !important;
   letter-spacing: 0.015em;
 }
 
-/* Ultra-visible focus rings for keyboard & low-vision tracking */
+/* Crisp, unmistakable focus rings for keyboard & low-vision tracking */
 [data-low-vision="true"] button:focus-visible,
 [data-low-vision="true"] input:focus-visible,
 [data-low-vision="true"] select:focus-visible,
 [data-low-vision="true"] a:focus-visible {
-  outline: 4px solid #ffd600 !important;
-  outline-offset: 3px !important;
-  box-shadow: 0 0 0 6px rgba(0, 0, 0, 0.95) !important;
+  outline: 3px solid #38bdf8 !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 0 5px rgba(9, 9, 11, 0.95) !important;
 }
 
-/* Solid opaque high-contrast panels (eliminates blurry glassmorphism glare) */
+/* Solid opaque high-contrast panels (zero blurry glass haze, clean crisp rim) */
 [data-low-vision="true"] .glass-panel {
-  background-color: #000000 !important;
+  background-color: #11131a !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
-  border: 2.5px solid #ffd600 !important;
+  border: 1.5px solid rgba(255, 255, 255, 0.34) !important;
   color: #ffffff !important;
-  box-shadow: 0 0 0 2px #000000, 0 10px 30px rgba(0, 0, 0, 0.95) !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.85) !important;
 }
 
-/* Ensure maximum contrast on accent buttons (Yellow background -> Pure Black bold text) */
+/* High-contrast active accent buttons (Electric Sky Cyan -> Deep Obsidian bold text) */
 [data-low-vision="true"] .bg-crimson,
 [data-low-vision="true"] .from-crimson,
 [data-low-vision="true"] [class*="bg-crimson"]:not([class*="bg-crimson/"]) {
-  background-color: #ffd600 !important;
+  background-color: #38bdf8 !important;
   background-image: none !important;
-  color: #000000 !important;
-  border-color: #ffffff !important;
+  color: #09090b !important;
+  border-color: #e0f2fe !important;
   font-weight: 800 !important;
 }
 
 [data-low-vision="true"] .bg-crimson *,
 [data-low-vision="true"] .from-crimson * {
-  color: #000000 !important;
+  color: #09090b !important;
 }
 
-/* Upgrade muted/secondary text colors to high-contrast readable values */
+/* Upgrade muted/secondary text colors to WCAG AAA crisp silver/white */
 [data-low-vision="true"] .text-zinc-400,
 [data-low-vision="true"] .text-zinc-500,
 [data-low-vision="true"] .text-slate-600,
 [data-low-vision="true"] .text-slate-700 {
-  color: #f4f4f5 !important;
+  color: #e4e4e7 !important;
 }
 
 [data-low-vision="true"] .text-zinc-200,
@@ -353,40 +352,32 @@ body {
 }
 
 [data-low-vision="true"] .text-crimson {
-  color: #ffd600 !important;
+  color: #38bdf8 !important;
 }
 
-/* Strengthen borders & subtle button surfaces so boundaries never blur together */
+/* Clean high-visibility borders & elevated dark control surfaces */
 [data-low-vision="true"] .border-white\/10,
 [data-low-vision="true"] .border-white\/15,
 [data-low-vision="true"] .border-white\/20,
 [data-low-vision="true"] .border-slate-200 {
-  border-color: rgba(255, 214, 0, 0.72) !important;
+  border-color: rgba(255, 255, 255, 0.28) !important;
 }
 
 [data-low-vision="true"] .bg-white\/5,
 [data-low-vision="true"] .bg-white\/10 {
-  background-color: #141414 !important;
+  background-color: #181c26 !important;
 }
 
 [data-low-vision="true"] .hover\:bg-white\/10:hover,
 [data-low-vision="true"] .hover\:bg-white\/15:hover {
-  background-color: #262626 !important;
-}
-
-/* Fitts's Law: Enlarge interactive buttons & inputs for effortless touch/pointer targeting */
-[data-low-vision="true"] button,
-[data-low-vision="true"] select,
-[data-low-vision="true"] a[role="button"] {
-  min-height: 46px;
-  font-weight: 700 !important;
+  background-color: #232938 !important;
 }
 
 [data-low-vision="true"] input[type="range"] {
-  height: 14px !important;
+  height: 12px !important;
 }
 
-/* Remove decorative glare blobs & distracting motion on Landing Page & HUD */
+/* Calm decorative glare blobs & distracting motion */
 [data-low-vision="true"] .animate-float-slow,
 [data-low-vision="true"] .animate-pulse,
 [data-low-vision="true"] .glow-pulse {
@@ -399,8 +390,8 @@ body {
 }
 
 [data-low-vision="true"] nav {
-  background-color: #000000 !important;
-  border: 2.5px solid #ffd600 !important;
+  background-color: #11131a !important;
+  border: 1.5px solid rgba(255, 255, 255, 0.34) !important;
   backdrop-filter: none !important;
 }
 

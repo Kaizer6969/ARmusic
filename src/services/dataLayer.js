@@ -37,10 +37,8 @@ const DEFAULT_SETTINGS = {
   colorBlindMode: 'standard',
   lowVisionMode: false,
   lowVisionDimmer: 0.82,
-  voiceGuidance: false,
   audioCues: false,
   hapticFeedback: true,
-  voiceRate: 1.05,
   skillLevel: null, // null | 'new' | 'beginner' | 'experienced'
   completedChordBasics: false,
   electricPedals: null,

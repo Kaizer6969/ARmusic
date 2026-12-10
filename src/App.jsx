@@ -69,13 +69,9 @@ export default function App() {
   const [lowVisionDimmer, setLowVisionDimmer] = useState(
     typeof initialSettings?.lowVisionDimmer === 'number' ? initialSettings.lowVisionDimmer : 0.82
   );
-  const [voiceGuidance, setVoiceGuidance] = useState(Boolean(initialSettings?.voiceGuidance));
   const [audioCues, setAudioCues] = useState(Boolean(initialSettings?.audioCues));
   const [hapticFeedback, setHapticFeedback] = useState(
     initialSettings?.hapticFeedback !== undefined ? Boolean(initialSettings.hapticFeedback) : true
-  );
-  const [voiceRate, setVoiceRate] = useState(
-    typeof initialSettings?.voiceRate === 'number' ? initialSettings.voiceRate : 1.05
   );
   const [srPoliteMessage, setSrPoliteMessage] = useState('');
   const [srAssertiveMessage, setSrAssertiveMessage] = useState('');
@@ -91,12 +87,10 @@ export default function App() {
   // Keep Accessibility Audio & Haptics singleton synchronized with user preferences
   useEffect(() => {
     accessibilityAudio.configure({
-      voiceEnabled: voiceGuidance,
       earconsEnabled: audioCues,
       hapticsEnabled: hapticFeedback,
-      voiceRate,
     });
-  }, [voiceGuidance, audioCues, hapticFeedback, voiceRate]);
+  }, [audioCues, hapticFeedback]);
 
   // Apply Light/Dark Theme, Color-Blind & Low-Vision Accessibility CSS custom properties globally
   useEffect(() => {
@@ -109,10 +103,10 @@ export default function App() {
     root.dataset.lowVision = lowVisionMode ? 'true' : 'false';
 
     if (lowVisionMode) {
-      // WCAG AAA Pure Yellow (#FFD600) on Pure Black (#000000) -> 15.8:1 luminance contrast
-      root.style.setProperty('--color-accent-rgb', '255 214 0');
-      root.style.setProperty('--color-accent-dark-rgb', '202 138 4');
-      root.style.setProperty('--color-on-accent', '#000000');
+      // Refined WCAG AAA Low-Vision Studio Palette: Electric Sky Cyan (#38BDF8) on Deep Obsidian (#09090B)
+      root.style.setProperty('--color-accent-rgb', '56 189 248');
+      root.style.setProperty('--color-accent-dark-rgb', '14 165 233');
+      root.style.setProperty('--color-on-accent', '#09090B');
     } else {
       root.style.setProperty('--color-accent-rgb', palette.accentRgb);
       root.style.setProperty('--color-accent-dark-rgb', palette.accentDarkRgb);
@@ -124,28 +118,20 @@ export default function App() {
     const next = Boolean(enabled);
     setLowVisionMode(next);
     if (next) {
-      // One-toggle legally blind preset: activate Voice Guidance, Audio Radar & Haptics
-      setVoiceGuidance(true);
       setAudioCues(true);
       setHapticFeedback(true);
-      accessibilityAudio.configure({ voiceEnabled: true, earconsEnabled: true, hapticsEnabled: true });
+      accessibilityAudio.configure({ earconsEnabled: true, hapticsEnabled: true });
       dataLayer.saveSettings({
         lowVisionMode: true,
-        voiceGuidance: true,
         audioCues: true,
         hapticFeedback: true,
       });
       accessibilityAudio.vibrate('zoneEnter', true);
       accessibilityAudio.playAligned(true);
-      accessibilityAudio.speak('Low Vision Mode enabled. Voice and audio guidance active.', {
-        priority: 'high',
-        force: true,
-      });
-      announceSR('Low Vision Mode enabled with voice and audio guidance.');
+      announceSR('Low Vision Mode enabled.');
     } else {
       dataLayer.saveSettings({ lowVisionMode: false });
       accessibilityAudio.vibrate('tap');
-      accessibilityAudio.speak('Low Vision Mode turned off.', { priority: 'high' });
       announceSR('Low Vision Mode turned off.');
     }
   }, [announceSR]);
@@ -153,22 +139,6 @@ export default function App() {
   const handleToggleLowVision = useCallback(() => {
     handleLowVisionChange(!lowVisionMode);
   }, [handleLowVisionChange, lowVisionMode]);
-
-  const handleVoiceGuidanceChange = useCallback((enabled) => {
-    const next = Boolean(enabled);
-    setVoiceGuidance(next);
-    accessibilityAudio.configure({ voiceEnabled: next });
-    dataLayer.saveSettings({ voiceGuidance: next });
-    accessibilityAudio.vibrate('tap');
-    announceSR(next ? 'Spoken voice guidance enabled.' : 'Spoken voice guidance disabled.');
-    if (next) {
-      accessibilityAudio.speak('Voice guidance enabled.', { priority: 'high', force: true });
-    }
-  }, [announceSR]);
-
-  const handleToggleVoiceGuidance = useCallback(() => {
-    handleVoiceGuidanceChange(!voiceGuidance);
-  }, [handleVoiceGuidanceChange, voiceGuidance]);
 
   const handleAudioCuesChange = useCallback((enabled) => {
     const next = Boolean(enabled);
@@ -187,13 +157,6 @@ export default function App() {
     accessibilityAudio.configure({ hapticsEnabled: next });
     dataLayer.saveSettings({ hapticFeedback: next });
     if (next) accessibilityAudio.vibrate('zoneEnter', true);
-  }, []);
-
-  const handleVoiceRateChange = useCallback((rate) => {
-    const clamped = Math.max(0.75, Math.min(1.5, Number(rate) || 1.05));
-    setVoiceRate(clamped);
-    accessibilityAudio.configure({ voiceRate: clamped });
-    dataLayer.saveSettings({ voiceRate: clamped });
   }, []);
 
   const handleLowVisionDimmerChange = useCallback((value) => {
@@ -509,17 +472,11 @@ export default function App() {
             if (report.passed) {
               accessibilityAudio.playSuccess();
               accessibilityAudio.vibrate('success');
-              accessibilityAudio.speak(
-                `Activity passed! Accuracy ${report.accuracyPercent} percent.`,
-                { priority: 'high', key: 'assessment:result', cooldownMs: 1000 }
-              );
+              announceSR(`Activity passed. Accuracy ${report.accuracyPercent} percent.`);
             } else {
               accessibilityAudio.playWarning();
               accessibilityAudio.vibrate('warning');
-              accessibilityAudio.speak(
-                `Assessment finished. Accuracy ${report.accuracyPercent} percent. Try again.`,
-                { priority: 'high', key: 'assessment:result', cooldownMs: 1000 }
-              );
+              announceSR(`Assessment finished. Accuracy ${report.accuracyPercent} percent.`);
             }
           }, 420);
         }
@@ -1038,22 +995,11 @@ export default function App() {
       }
       dataLayer.saveSettings({ instrument: newInstId });
       const instName = INSTRUMENTS[newInstId]?.name || newInstId;
-      accessibilityAudio.announceInstrument(instName);
+      accessibilityAudio.announceInstrument();
       announceSR(`${instName} selected`);
     },
     [setInstrument, applySavedElectricPedals, announceSR]
   );
-
-  // ── Repeat Active Chord & Finger Tip Aloud (Key: R) ─────────────────────────
-  const handleRepeatStatus = useCallback(() => {
-    const chordName = activeChord?.name || activeChordId;
-    const tipText = activeChord?.tip ? ` ${activeChord.tip}` : '';
-    const instName = currentInstrument?.name || 'Acoustic Guitar';
-    const fullText = `Current chord is ${chordName} on ${instName}.${tipText}`;
-    announceSR(fullText);
-    accessibilityAudio.vibrate('tap');
-    accessibilityAudio.speak(fullText, { priority: 'high', force: true });
-  }, [activeChord, activeChordId, currentInstrument, announceSR]);
 
   // ── Tab Handler ─────────────────────────────────────────────────────────────
   const handleTabChange = useCallback(
@@ -1164,10 +1110,6 @@ export default function App() {
         setDebugMode((prev) => !prev);
       } else if (e.key === 'l' || e.key === 'L') {
         handleToggleLowVision();
-      } else if (e.key === 'v' || e.key === 'V') {
-        handleToggleVoiceGuidance();
-      } else if (e.key === 'r' || e.key === 'R') {
-        handleRepeatStatus();
       }
     };
 
@@ -1183,8 +1125,6 @@ export default function App() {
     assessmentStage,
     handleExitAssessment,
     handleToggleLowVision,
-    handleToggleVoiceGuidance,
-    handleRepeatStatus,
   ]);
 
   const handleLaunchSimulator = useCallback(async () => {
@@ -1251,7 +1191,7 @@ export default function App() {
       {/* Screen Reader Skip Link & Global ARIA Live Announcers (NVDA / VoiceOver / TalkBack) */}
       <a
         href="#main-transport-controls"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2.5 focus:rounded-xl focus:bg-[#FFD600] focus:text-black focus:font-extrabold focus:shadow-2xl"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2.5 focus:rounded-xl focus:bg-[#38BDF8] focus:text-[#09090B] focus:font-extrabold focus:shadow-2xl"
       >
         Skip to Guitar Controls
       </a>
@@ -1286,7 +1226,6 @@ export default function App() {
           theme={lowVisionMode ? 'dark' : theme}
           lowVisionMode={lowVisionMode}
           lowVisionDimmer={lowVisionDimmer}
-          voiceGuidance={voiceGuidance}
           audioCues={audioCues}
           hapticFeedback={hapticFeedback}
           anchorMode={anchorMode}
@@ -1465,8 +1404,6 @@ export default function App() {
             onColorBlindCycle={handleCycleColorBlindMode}
             lowVisionMode={lowVisionMode}
             onLowVisionToggle={handleToggleLowVision}
-            voiceGuidance={voiceGuidance}
-            onVoiceGuidanceToggle={handleToggleVoiceGuidance}
             onGuideClick={() => setShowGuide(true)}
             onHomeClick={handleReturnHome}
             onSettingsClick={() => setShowSettings(true)}
@@ -1628,10 +1565,8 @@ export default function App() {
           theme,
           lowVisionMode,
           lowVisionDimmer,
-          voiceGuidance,
           audioCues,
           hapticFeedback,
-          voiceRate,
         }}
         onSettingsChange={(newSettings) => {
           if (newSettings.instrument) handleInstrumentChange(newSettings.instrument);
@@ -1652,27 +1587,19 @@ export default function App() {
           if (newSettings.lowVisionDimmer !== undefined) {
             handleLowVisionDimmerChange(newSettings.lowVisionDimmer);
           }
-          if (newSettings.voiceGuidance !== undefined) {
-            handleVoiceGuidanceChange(newSettings.voiceGuidance);
-          }
           if (newSettings.audioCues !== undefined) {
             handleAudioCuesChange(newSettings.audioCues);
           }
           if (newSettings.hapticFeedback !== undefined) {
             handleHapticFeedbackChange(newSettings.hapticFeedback);
           }
-          if (newSettings.voiceRate !== undefined) {
-            handleVoiceRateChange(newSettings.voiceRate);
-          }
           if (
             !newSettings.theme &&
             !newSettings.colorBlindMode &&
             newSettings.lowVisionMode === undefined &&
             newSettings.lowVisionDimmer === undefined &&
-            newSettings.voiceGuidance === undefined &&
             newSettings.audioCues === undefined &&
-            newSettings.hapticFeedback === undefined &&
-            newSettings.voiceRate === undefined
+            newSettings.hapticFeedback === undefined
           ) {
             dataLayer.saveSettings(newSettings);
           }

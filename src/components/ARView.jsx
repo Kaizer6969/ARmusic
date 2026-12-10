@@ -33,7 +33,6 @@ export function ARView({
   theme = 'dark',
   lowVisionMode = false,
   lowVisionDimmer = 0.82,
-  voiceGuidance = false,
   audioCues = false,
   hapticFeedback = true,
   lastStrumFeedback = null,
@@ -57,14 +56,13 @@ export function ARView({
   const hasActiveCameraStream = Boolean(isCameraOn && stream);
   const { guidance, guidanceRef } = useARGuidance(videoRef, handDataRef, hasActiveCameraStream);
 
-  // Phase 2 HCI: Spoken Voice Guidance, Stereo Audio Radar & Haptics for AR Lighting/Distance
+  // Phase 2 HCI: Stereo Audio Radar & Haptics for AR Lighting/Distance
   useEffect(() => {
     if (!hasActiveCameraStream) return;
-    if (!voiceGuidance && !audioCues) return;
+    if (!audioCues) return;
     accessibilityAudio.announceGuidance(guidance);
   }, [
     hasActiveCameraStream,
-    voiceGuidance,
     audioCues,
     guidance.lightingStatus,
     guidance.distanceStatus,
@@ -72,7 +70,7 @@ export function ARView({
     guidance.horizontalOffset,
   ]);
 
-  // Phase 2 HCI: Debounced Strum-Zone Entry / Exit Earcon + Haptic Pulse + Voice Prompt
+  // Phase 2 HCI: Debounced Strum-Zone Entry / Exit Earcon + Haptic Pulse
   const isHandInStrumZone = Boolean(handData?.strummingHand?.isInZone);
   const prevInZoneRef = useRef(false);
   const zoneDebounceRef = useRef(null);
@@ -94,7 +92,7 @@ export function ARView({
     zoneDebounceRef.current = setTimeout(() => {
       if (isHandInStrumZone !== prevInZoneRef.current) {
         prevInZoneRef.current = isHandInStrumZone;
-        if (voiceGuidance || audioCues || (hapticFeedback && lowVisionMode)) {
+        if (audioCues || (hapticFeedback && lowVisionMode)) {
           accessibilityAudio.announceZoneTransition(isHandInStrumZone);
         }
       }
@@ -107,7 +105,7 @@ export function ARView({
         zoneDebounceRef.current = null;
       }
     };
-  }, [hasActiveCameraStream, isHandInStrumZone, voiceGuidance, audioCues, hapticFeedback, lowVisionMode]);
+  }, [hasActiveCameraStream, isHandInStrumZone, audioCues, hapticFeedback, lowVisionMode]);
 
   const latestPropsRef = useRef({
     handData,
@@ -762,32 +760,38 @@ export function ARView({
 
       ctx.save();
       if (isLowVision) {
-        const boxColor = active ? '#00FF7F' : '#FFD600';
-        ctx.fillStyle = active ? 'rgba(0, 255, 127, 0.14)' : 'rgba(255, 214, 0, 0.08)';
-        ctx.fillRect(rx, ry, rw, rh);
+        const boxColor = active ? '#34D399' : '#38BDF8';
+        ctx.fillStyle = active ? 'rgba(52, 211, 153, 0.14)' : 'rgba(56, 189, 248, 0.08)';
+        ctx.beginPath();
+        ctx.roundRect(rx, ry, rw, rh, 14);
+        ctx.fill();
 
-        // Bold black halo behind dashed border for 21:1 edge separation
-        ctx.strokeStyle = '#000000';
-        ctx.lineWidth = 8;
-        ctx.strokeRect(rx, ry, rw, rh);
+        // Crisp dark casing behind border for high edge separation
+        ctx.strokeStyle = 'rgba(9, 9, 11, 0.9)';
+        ctx.lineWidth = 6.5;
+        ctx.beginPath();
+        ctx.roundRect(rx, ry, rw, rh, 14);
+        ctx.stroke();
 
         ctx.strokeStyle = boxColor;
-        ctx.lineWidth = 4.5;
-        ctx.setLineDash(active ? [] : [14, 8]);
-        ctx.strokeRect(rx, ry, rw, rh);
+        ctx.lineWidth = 3.2;
+        ctx.setLineDash(active ? [] : [12, 8]);
+        ctx.beginPath();
+        ctx.roundRect(rx, ry, rw, rh, 14);
+        ctx.stroke();
         ctx.setLineDash([]);
 
-        // High-contrast top banner inside the strum box
+        // Sleek high-contrast pill inside the strum box
         const label = active ? 'STRUM READY ✓' : 'STRUM ZONE';
-        ctx.font = '900 15px Inter, sans-serif';
+        ctx.font = '800 13px Inter, sans-serif';
         const labelW = ctx.measureText(label).width + 20;
-        const labelH = 26;
-        const labelRightX = rx + rw - 8;
-        const labelTopY = ry + 8;
+        const labelH = 24;
+        const labelRightX = rx + rw - 10;
+        const labelTopY = ry + 10;
 
-        ctx.fillStyle = '#000000';
+        ctx.fillStyle = '#09090B';
         ctx.strokeStyle = boxColor;
-        ctx.lineWidth = 2.5;
+        ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.roundRect(labelRightX - labelW, labelTopY, labelW, labelH, 8);
         ctx.fill();
@@ -824,23 +828,23 @@ export function ARView({
       const y = tip.y * h;
       ctx.save();
       if (isLowVision) {
-        const dotColor = rightHand.isInZone ? '#00FF7F' : '#FFD600';
+        const dotColor = rightHand.isInZone ? '#34D399' : '#38BDF8';
         ctx.fillStyle = dotColor;
-        ctx.strokeStyle = '#000000';
-        ctx.lineWidth = 4;
-        ctx.shadowBlur = 16;
+        ctx.strokeStyle = '#09090B';
+        ctx.lineWidth = 3.5;
+        ctx.shadowBlur = 14;
         ctx.shadowColor = dotColor;
         ctx.beginPath();
-        ctx.arc(x, y, 11, 0, Math.PI * 2);
+        ctx.arc(x, y, 10, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
 
-        // Outer high-visibility ring
+        // Outer high-visibility white halo
         ctx.shadowBlur = 0;
         ctx.strokeStyle = '#FFFFFF';
-        ctx.lineWidth = 2.5;
+        ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(x, y, 16, 0, Math.PI * 2);
+        ctx.arc(x, y, 15, 0, Math.PI * 2);
         ctx.stroke();
       } else {
         ctx.fillStyle = rightHand.isInZone ? palette.zoneActiveHex : '#FFFFFF';
@@ -1949,7 +1953,7 @@ export function ARView({
         const isVibrating = Math.abs(amplitude) > 0.04;
         const strChordState = chord?.strings?.[idx];
         const isMuted = !chord || strChordState?.fret === -1;
-        const lowVisionColors = ['#FFD600', '#FFFFFF', '#FFD600', '#FFFFFF', '#FFD600', '#FFFFFF'];
+        const lowVisionColors = ['#FFFFFF', '#7DD3FC', '#FFFFFF', '#7DD3FC', '#FFFFFF', '#7DD3FC'];
         const stringColor = isLowVision
           ? (lowVisionColors[idx % lowVisionColors.length])
           : isStandard
@@ -1967,15 +1971,15 @@ export function ARView({
         const bassBoost = stringCount === 4 ? 1.55 : 1;
         const baseGauge = (isVibrating ? 2.3 : 1.0 + (stringCount - 1 - idx) * 0.24) * bassBoost;
         const gauge = isLowVision
-          ? (isVibrating ? Math.max(6.2, baseGauge * 2.8) : Math.max(3.6, baseGauge * 2.45))
+          ? (isVibrating ? Math.max(5.2, baseGauge * 2.4) : Math.max(3.0, baseGauge * 2.15))
           : baseGauge;
 
-        // Subtle dark suspension shadow under each string (or bold black halo in Low Vision Mode)
+        // Subtle dark suspension shadow under each string (or crisp dark halo in Low Vision Mode)
         if (!isVibrating || isLowVision) {
           ctx.save();
           ctx.setLineDash([]);
-          ctx.strokeStyle = isLowVision ? 'rgba(0, 0, 0, 0.92)' : 'rgba(0, 0, 0, 0.36)';
-          ctx.lineWidth = isLowVision ? gauge + 3.2 : gauge + 0.5;
+          ctx.strokeStyle = isLowVision ? 'rgba(9, 9, 11, 0.9)' : 'rgba(0, 0, 0, 0.36)';
+          ctx.lineWidth = isLowVision ? gauge + 2.6 : gauge + 0.5;
           ctx.beginPath();
           ctx.moveTo(startX, isLowVision ? baseY : baseY + 1.6);
           ctx.lineTo(endX, isLowVision ? baseY : baseY + 1.6);
@@ -1983,15 +1987,15 @@ export function ARView({
           ctx.restore();
         }
 
-        ctx.shadowBlur = isVibrating ? (isLowVision ? 14 : 8) : (isLowVision ? 4 : 0);
+        ctx.shadowBlur = isVibrating ? (isLowVision ? 12 : 8) : (isLowVision ? 3 : 0);
         ctx.shadowColor = isVibrating
-          ? (isLowVision ? '#00FF7F' : holo.core)
-          : (isLowVision ? '#FFD600' : 'transparent');
-        ctx.strokeStyle = isVibrating ? (isLowVision ? '#00FF7F' : '#FFFBEB') : stringColor;
+          ? (isLowVision ? '#34D399' : holo.core)
+          : (isLowVision ? '#38BDF8' : 'transparent');
+        ctx.strokeStyle = isVibrating ? (isLowVision ? '#34D399' : '#FFFBEB') : stringColor;
         ctx.globalAlpha = isVibrating
           ? 1
           : isLowVision
-            ? (isMuted && isChordIlluminated ? 0.45 : 1)
+            ? (isMuted && isChordIlluminated ? 0.42 : 0.98)
             : (isMuted && isChordIlluminated ? 0.34 : 0.90);
         ctx.lineWidth = gauge;
 
@@ -2061,10 +2065,10 @@ export function ARView({
           ctx.textBaseline = 'middle';
           if (isLowVision) {
             ctx.lineWidth = 3.5;
-            ctx.strokeStyle = '#000000';
+            ctx.strokeStyle = '#09090B';
             ctx.strokeText(noteLabels[idx] || '', startX + 20, baseY);
           }
-          ctx.fillStyle = isLowVision ? '#FFD600' : stringColor;
+          ctx.fillStyle = isLowVision ? '#FFFFFF' : stringColor;
           ctx.fillText(noteLabels[idx] || '', startX + 20, baseY);
         }
       }
@@ -2234,27 +2238,27 @@ export function ARView({
       }
 
       if (isLowVision) {
-        const ringCol = isHandInZone ? '#00FF7F' : '#FFD600';
+        const ringCol = isHandInZone ? '#34D399' : '#38BDF8';
         ctx.save();
-        ctx.strokeStyle = '#000000';
-        ctx.lineWidth = 9;
+        ctx.strokeStyle = 'rgba(9, 9, 11, 0.92)';
+        ctx.lineWidth = 7.5;
         ctx.beginPath();
         ctx.arc(0, 0, 56, 0, Math.PI * 2);
         ctx.stroke();
 
         ctx.strokeStyle = ringCol;
-        ctx.lineWidth = 5;
-        ctx.shadowBlur = 14;
+        ctx.lineWidth = 3.8;
+        ctx.shadowBlur = 12;
         ctx.shadowColor = ringCol;
         ctx.beginPath();
         ctx.arc(0, 0, 56, 0, Math.PI * 2);
         ctx.stroke();
 
         ctx.shadowBlur = 0;
-        ctx.font = '900 13px Inter, sans-serif';
+        ctx.font = '800 12px Inter, sans-serif';
         ctx.textAlign = 'center';
-        ctx.lineWidth = 4;
-        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = '#09090B';
         const txt = isHandInZone ? 'STRUM READY ✓' : 'STRUM HERE';
         ctx.strokeText(txt, 0, 78);
         ctx.fillStyle = ringCol;
@@ -2432,12 +2436,12 @@ export function ARView({
         const isLit = fKey ? Boolean(ext[fKey]) : false;
 
         ctx.strokeStyle = isLowVision
-          ? (isLit ? '#00FF7F' : '#FFD600')
+          ? (isLit ? '#34D399' : '#38BDF8')
           : isLit
             ? (palette.id === 'standard' ? '#6EE7B7' : palette.openHex)
             : (palette.id === 'standard' ? 'rgba(237, 224, 200, 0.55)' : palette.secondaryHex);
         ctx.globalAlpha = isLowVision ? (isLit ? 1 : 0.85) : (isLit ? 0.88 : (showFullSkeleton ? 0.60 : 0.38));
-        ctx.lineWidth = isLowVision ? (isLit ? 5 : 3.5) : (isLit ? 2.4 : (showFullSkeleton ? 1.8 : 1.4));
+        ctx.lineWidth = isLowVision ? (isLit ? 4.2 : 3.0) : (isLit ? 2.4 : (showFullSkeleton ? 1.8 : 1.4));
 
         ctx.beginPath();
         ctx.moveTo(p1.x * w, p1.y * h);
@@ -2472,12 +2476,12 @@ export function ARView({
         const px = pt.x * w;
         const py = pt.y * h;
         const isLit = Boolean(ext[key]);
-        const r = isLowVision ? (isLit ? 14 : 11.5) : (isLit || showFullSkeleton ? 8 : 6.2);
+        const r = isLowVision ? (isLit ? 13 : 10.5) : (isLit || showFullSkeleton ? 8 : 6.2);
 
         ctx.globalAlpha = isLowVision ? 1 : (isLit ? 0.98 : (showFullSkeleton ? 0.85 : 0.62));
-        ctx.fillStyle = isLowVision ? (isLit ? '#00FF7F' : '#FFD600') : color;
-        ctx.lineWidth = isLowVision ? 3.2 : (isLit ? 1.8 : 1.2);
-        ctx.strokeStyle = isLowVision || palette.id === 'high-contrast' ? '#000000' : '#FFFFFF';
+        ctx.fillStyle = isLowVision ? (isLit ? '#34D399' : '#38BDF8') : color;
+        ctx.lineWidth = isLowVision ? 2.8 : (isLit ? 1.8 : 1.2);
+        ctx.strokeStyle = isLowVision || palette.id === 'high-contrast' ? '#09090B' : '#FFFFFF';
 
         ctx.beginPath();
         if (palette.useShapeCues && shape === 'square') {
@@ -2521,7 +2525,7 @@ export function ARView({
 
       const isZ = hand.isInZone;
       const activeColor = isLowVision
-        ? (isZ ? '#00FF7F' : '#FFD600')
+        ? (isZ ? '#34D399' : '#38BDF8')
         : isZ
           ? (palette.id === 'standard' ? '#6EE7B7' : palette.primaryHex)
           : 'rgba(255, 255, 255, 0.55)';
@@ -2529,7 +2533,7 @@ export function ARView({
       // Full 21-point strumming hand skeleton (always visible cleanly)
       ctx.strokeStyle = activeColor;
       ctx.globalAlpha = isLowVision ? 0.95 : (isZ ? 0.78 : (showFullSkeleton ? 0.55 : 0.36));
-      ctx.lineWidth = isLowVision ? (isZ ? 5 : 3.8) : (isZ ? 2.1 : 1.4);
+      ctx.lineWidth = isLowVision ? (isZ ? 4.2 : 3.2) : (isZ ? 2.1 : 1.4);
       ctx.lineCap = 'round';
 
       HAND_CONNECTIONS.forEach(([start, end]) => {
@@ -2583,7 +2587,7 @@ export function ARView({
       ctx.translate(pickX, pickY);
       if (isLowVision) ctx.scale(1.8, 1.8);
       ctx.globalAlpha = isLowVision ? 1 : (isZ ? 0.92 : 0.6);
-      ctx.fillStyle = isLowVision ? (isZ ? '#00FF7F' : '#FFD600') : (isZ ? palette.primaryHex : '#E5E7EB');
+      ctx.fillStyle = isLowVision ? (isZ ? '#34D399' : '#38BDF8') : (isZ ? palette.primaryHex : '#E5E7EB');
       ctx.beginPath();
       ctx.moveTo(0, 10);
       ctx.lineTo(7, -7);
@@ -2931,35 +2935,35 @@ export function ARView({
         className="ar-mirror absolute inset-0 w-full h-full object-cover pointer-events-none"
       />
 
-      {/* Low Vision Mode: Giant High-Contrast Chord & Hand-Ready Banner (WCAG AAA + Screen Reader Live Region) */}
+      {/* Low Vision Mode: Sleek High-Contrast Chord & Hand-Ready Banner (WCAG AAA) */}
       {lowVisionMode && activeChord && (
         <div
           role="status"
           aria-live="polite"
           onPointerDown={(e) => e.stopPropagation()}
-          className="pointer-events-none absolute top-[11.5rem] sm:top-[10.5rem] md:top-[5.25rem] left-2 sm:left-4 z-20 flex items-center gap-3.5 px-4 py-2.5 rounded-2xl bg-black border-[3px] border-[#FFD600] shadow-[0_0_0_2px_#000000,0_12px_32px_rgba(0,0,0,0.95)] max-w-[calc(100vw-1rem)]"
+          className="pointer-events-none absolute top-[11.25rem] sm:top-[10.5rem] md:top-[6.25rem] left-2 sm:left-4 z-20 flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl bg-[#11131A]/95 border-2 border-white/30 shadow-[0_14px_36px_rgba(0,0,0,0.9)] max-w-[calc(100vw-1rem)]"
         >
-          <div className="flex items-center justify-center min-w-[4.25rem] h-16 px-3 rounded-xl bg-[#FFD600] text-black font-black text-4xl sm:text-5xl leading-none tracking-tight">
+          <div className="flex items-center justify-center min-w-[3.75rem] h-14 px-3 rounded-xl bg-[#38BDF8] text-[#09090B] font-black text-3xl sm:text-4xl leading-none tracking-tight shadow-inner">
             {activeChord.id}
           </div>
           <div className="flex flex-col min-w-0">
-            <span className="text-xs font-mono font-extrabold uppercase tracking-widest text-[#FFD600]">
+            <span className="text-[11px] font-mono font-bold uppercase tracking-widest text-sky-300">
               ACTIVE CHORD
             </span>
-            <span className="text-xl sm:text-2xl font-black text-white leading-tight truncate">
+            <span className="text-lg sm:text-xl font-extrabold text-white leading-tight truncate">
               {activeChord.name}
             </span>
             <span
-              className={`mt-1 inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wider ${
+              className={`mt-1 inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider ${
                 handData?.strummingHand?.isInZone
-                  ? 'text-[#00FF7F]'
-                  : 'text-[#FFD600]'
+                  ? 'text-emerald-300'
+                  : 'text-sky-300'
               }`}
             >
               <span
                 aria-hidden="true"
-                className={`w-2.5 h-2.5 rounded-full ${
-                  handData?.strummingHand?.isInZone ? 'bg-[#00FF7F]' : 'bg-[#FFD600]'
+                className={`w-2 h-2 rounded-full ${
+                  handData?.strummingHand?.isInZone ? 'bg-emerald-400' : 'bg-sky-400'
                 }`}
               />
               {handData?.strummingHand?.isInZone
@@ -3050,7 +3054,7 @@ export function ARView({
               <div
                 className={`flex items-center gap-2 px-3 py-1.5 rounded-2xl border backdrop-blur-md shadow-xl transition-all ${
                   lowVisionMode
-                    ? 'bg-black border-[3px] border-[#FFD600] text-white px-4 py-3'
+                    ? 'bg-[#11131A] border-2 border-sky-400 text-white px-4 py-2.5'
                     : isLightTheme
                       ? 'bg-rose-50/95 border-rose-400/70 text-rose-950'
                       : 'bg-rose-950/85 border-rose-400/55 text-rose-100'
@@ -3060,13 +3064,13 @@ export function ARView({
                   <Sun className="w-4 h-4 animate-pulse" />
                 </div>
                 <div className="flex flex-col leading-tight">
-                  <span className={lowVisionMode ? 'text-base font-black text-[#FFD600]' : 'text-xs font-bold tracking-wide'}>
+                  <span className={lowVisionMode ? 'text-sm font-extrabold text-white' : 'text-xs font-bold tracking-wide'}>
                     Too Dark — Move to a Brighter Area
                   </span>
                   <span
                     className={
                       lowVisionMode
-                        ? 'text-xs font-bold text-white'
+                        ? 'text-xs text-zinc-200'
                         : `text-[10px] ${isLightTheme ? 'text-rose-700' : 'text-rose-200/80'}`
                     }
                   >
@@ -3081,7 +3085,7 @@ export function ARView({
               <div
                 className={`flex flex-col gap-1 px-3 py-1.5 rounded-2xl border backdrop-blur-md shadow-xl transition-all w-full max-w-[340px] ${
                   lowVisionMode
-                    ? 'bg-black border-[3px] border-[#FFD600] text-white px-4 py-3'
+                    ? 'bg-[#11131A] border-2 border-sky-400 text-white px-4 py-2.5'
                     : isTooClose
                       ? isLightTheme
                         ? 'bg-sky-50/95 border-sky-400/70 text-sky-950'
@@ -3095,7 +3099,7 @@ export function ARView({
                   <div
                     className={`flex items-center justify-center w-7 h-7 rounded-xl border shrink-0 ${
                       lowVisionMode
-                        ? 'bg-[#FFD600] border-black text-black'
+                        ? 'bg-[#38BDF8] border-sky-200 text-[#09090B]'
                         : isTooClose
                           ? 'bg-sky-400/20 border-sky-400/50 text-sky-300'
                           : 'bg-amber-400/20 border-amber-400/50 text-amber-300'
@@ -3108,13 +3112,13 @@ export function ARView({
                     )}
                   </div>
                   <div className="flex flex-col leading-tight">
-                    <span className={lowVisionMode ? 'text-base font-black text-[#FFD600]' : 'text-xs font-bold tracking-wide'}>
+                    <span className={lowVisionMode ? 'text-sm font-extrabold text-white' : 'text-xs font-bold tracking-wide'}>
                       {isTooClose ? 'Step Back (Umatras)' : 'Move Closer (Umabante)'}
                     </span>
                     <span
                       className={
                         lowVisionMode
-                          ? 'text-xs font-bold text-white'
+                          ? 'text-xs text-zinc-200'
                           : `text-[10px] ${
                               isTooClose
                                 ? isLightTheme

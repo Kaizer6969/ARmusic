@@ -18,8 +18,6 @@ import {
   BookOpen,
   GraduationCap,
   Contrast,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { getColorBlindPalette } from '../services/colorBlindConfig';
 
@@ -39,8 +37,6 @@ export function QuickActions({
   onColorBlindCycle,
   lowVisionMode = false,
   onLowVisionToggle,
-  voiceGuidance = false,
-  onVoiceGuidanceToggle,
   theme = 'dark',
   onThemeToggle,
   onGuideClick,
@@ -262,33 +258,6 @@ export function QuickActions({
               </span>
               <span className="text-[10px] font-mono uppercase opacity-90">
                 {lowVisionMode ? 'AAA On' : 'Off'}
-              </span>
-            </button>
-          )}
-
-          {/* Voice Guidance Toggle */}
-          {onVoiceGuidanceToggle && (
-            <button
-              type="button"
-              onClick={onVoiceGuidanceToggle}
-              role="switch"
-              aria-checked={voiceGuidance}
-              className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold transition-colors ${
-                voiceGuidance
-                  ? 'bg-emerald-500/20 border border-emerald-400/60 text-emerald-200'
-                  : 'bg-white/5 hover:bg-white/10 text-zinc-300 border border-transparent'
-              }`}
-            >
-              <span className="flex items-center gap-2">
-                {voiceGuidance ? (
-                  <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
-                ) : (
-                  <VolumeX className="w-3.5 h-3.5 text-zinc-400" />
-                )}
-                <span>Voice Guide</span>
-              </span>
-              <span className="text-[10px] font-mono uppercase opacity-90">
-                {voiceGuidance ? 'On (V)' : 'Off'}
               </span>
             </button>
           )}

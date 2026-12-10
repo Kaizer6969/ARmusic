@@ -73,7 +73,7 @@ export function TransportControls({
           aria-label="Previous Chord"
           title="Previous Chord (Left Arrow)"
           className={`flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors ${
-            lowVisionMode ? 'min-w-[48px] min-h-[48px] p-2.5 border-2 border-[#FFD600]/80' : 'p-1 sm:p-1.5'
+            lowVisionMode ? 'min-w-[46px] min-h-[46px] p-2 border border-white/30' : 'p-1 sm:p-1.5'
           }`}
         >
           <SkipBack className={lowVisionMode ? 'w-5 h-5' : 'w-3.5 h-3.5'} aria-hidden="true" />
@@ -85,7 +85,7 @@ export function TransportControls({
           aria-label={isPlaying ? 'Pause Drill' : 'Start Drill'}
           title={isPlaying ? 'Pause Drill' : 'Start Drill'}
           className={`flex items-center justify-center rounded-full bg-white/15 hover:bg-white/25 text-white shadow-md hover:scale-105 active:scale-95 transition-all ${
-            lowVisionMode ? 'w-14 h-14 border-2 border-[#FFD600]' : 'w-8 h-8 sm:w-9 sm:h-9'
+            lowVisionMode ? 'w-12 h-12 border-2 border-[#38BDF8]' : 'w-8 h-8 sm:w-9 sm:h-9'
           }`}
         >
           {isPlaying ? (
@@ -100,7 +100,7 @@ export function TransportControls({
           aria-label="Next Chord"
           title="Next Chord (Right Arrow)"
           className={`flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors ${
-            lowVisionMode ? 'min-w-[48px] min-h-[48px] p-2.5 border-2 border-[#FFD600]/80' : 'p-1 sm:p-1.5'
+            lowVisionMode ? 'min-w-[46px] min-h-[46px] p-2 border border-white/30' : 'p-1 sm:p-1.5'
           }`}
         >
           <SkipForward className={lowVisionMode ? 'w-5 h-5' : 'w-3.5 h-3.5'} aria-hidden="true" />
