@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Guitar, Hand, Music, Sliders, Waves } from 'lucide-react';
+import { Award, Guitar, Hand, Music, Sliders, Waves } from 'lucide-react';
 
 export function Toolbar({ activeTab, onTabChange, className = '' }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -7,6 +7,7 @@ export function Toolbar({ activeTab, onTabChange, className = '' }) {
 
   const tabs = [
     { id: 'chords', label: 'Chords', icon: Guitar },
+    { id: 'assess', label: 'Assessment', icon: Award },
     { id: 'strum', label: 'Strum', icon: Hand },
     { id: 'tuning', label: 'Tuning', icon: Music },
     { id: 'effects', label: 'Effects', icon: Waves },

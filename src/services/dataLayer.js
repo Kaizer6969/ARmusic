@@ -21,6 +21,10 @@ const DEFAULT_PROGRESS = {
   totalStrums: 0,
   accuracy: 0,
   achievements: [],
+  assessments: [],
+  activityAttempts: [],
+  completedActivities: [],
+  unlockedActivityOrder: 1,
 };
 
 const DEFAULT_SETTINGS = {
@@ -31,8 +35,16 @@ const DEFAULT_SETTINGS = {
   theme: 'dark',
   cameraId: null,
   colorBlindMode: 'standard',
+  lowVisionMode: false,
+  lowVisionDimmer: 0.82,
+  voiceGuidance: false,
+  audioCues: false,
+  hapticFeedback: true,
+  voiceRate: 1.05,
+  voiceCommandsEnabled: false,
   skillLevel: null, // null | 'new' | 'beginner' | 'experienced'
   completedChordBasics: false,
+  electricPedals: null,
 };
 
 const DEFAULT_CALIBRATION = {
@@ -116,6 +128,61 @@ class DataLayer {
    */
   saveProgress(progress) {
     this.set('progress', progress);
+  }
+
+  /**
+   * Append a completed chord assessment report (keeps the 20 most recent).
+   * @param {object} report
+   */
+  saveAssessmentResult(report) {
+    const progress = this.getProgress();
+    const existing = Array.isArray(progress.assessments) ? progress.assessments : [];
+    const next = [report, ...existing].slice(0, 20);
+    this.saveProgress({ ...progress, assessments: next });
+    return next;
+  }
+
+  /**
+   * Step 6: Progress Monitoring — record an activity attempt (attempts, errors,
+   * completion status, practice duration, date & time) and unlock next activity on pass.
+   * @param {object} attemptReport
+   */
+  saveActivityAttempt(attemptReport) {
+    const progress = this.getProgress();
+    const existingAttempts = Array.isArray(progress.activityAttempts)
+      ? progress.activityAttempts
+      : [];
+    const attemptNumber =
+      existingAttempts.filter((a) => a.activityId === attemptReport.activityId).length + 1;
+    const enriched = {
+      ...attemptReport,
+      attemptNumber,
+    };
+
+    const nextAttempts = [enriched, ...existingAttempts].slice(0, 50);
+    const completedSet = new Set(
+      Array.isArray(progress.completedActivities) ? progress.completedActivities : []
+    );
+    let unlockedOrder = Number(progress.unlockedActivityOrder) || 1;
+
+    if (attemptReport.passed) {
+      completedSet.add(attemptReport.activityId);
+      unlockedOrder = Math.max(unlockedOrder, (attemptReport.activityOrder || 1) + 1);
+    }
+
+    const nextProgress = {
+      ...progress,
+      activityAttempts: nextAttempts,
+      completedActivities: Array.from(completedSet),
+      unlockedActivityOrder: unlockedOrder,
+    };
+    this.saveProgress(nextProgress);
+    return {
+      activityAttempts: nextAttempts,
+      completedActivities: nextProgress.completedActivities,
+      unlockedActivityOrder: unlockedOrder,
+      latestAttempt: enriched,
+    };
   }
 
   // ───────────── Settings ─────────────

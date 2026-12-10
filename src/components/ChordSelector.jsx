@@ -7,6 +7,7 @@ export function ChordSelector({
   onChordSelect,
   lessonTitle = 'Basic Chords',
   onLessonClick,
+  lowVisionMode = false,
   className = '',
 }) {
   const scrollRef = useRef(null);
@@ -22,6 +23,8 @@ export function ChordSelector({
 
   return (
     <div
+      role="region"
+      aria-label="Chord Selector"
       className={`glass-panel flex flex-col items-center px-3 py-1.5 border border-white/10 shadow-2xl z-30 w-full ${className}`}
     >
       {/* Top Header: Lesson Title (clickable to switch lessons/chords) */}
@@ -65,17 +68,22 @@ export function ChordSelector({
             return (
               <button
                 key={chord.id}
+                type="button"
+                aria-pressed={isSelected}
+                aria-label={`${chord.name || chord.id} (${chord.category || 'open'} chord)`}
                 onClick={() => onChordSelect(chord.id)}
-                className={`flex-shrink-0 flex flex-col items-center justify-center w-12 h-12 rounded-lg transition-all duration-200 border ${
+                className={`flex-shrink-0 flex flex-col items-center justify-center rounded-lg transition-all duration-200 border ${
+                  lowVisionMode ? 'w-16 h-14 px-2' : 'w-12 h-12'
+                } ${
                   isSelected
                     ? 'bg-crimson/25 border-crimson text-white shadow-md shadow-crimson/40 scale-105'
                     : 'bg-white/5 border-white/10 text-zinc-300 hover:bg-white/10 hover:border-white/20'
                 }`}
               >
-                <span className="text-base font-bold leading-none tracking-tight">
+                <span className={`${lowVisionMode ? 'text-xl font-black' : 'text-base font-bold'} leading-none tracking-tight`}>
                   {chord.id}
                 </span>
-                <span className="text-[9px] text-zinc-400 truncate max-w-[44px] mt-0.5">
+                <span className={`${lowVisionMode ? 'text-[10px] font-bold text-[#FFD600]' : 'text-[9px] text-zinc-400'} truncate max-w-[56px] mt-0.5`}>
                   {chord.category || 'open'}
                 </span>
               </button>

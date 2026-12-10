@@ -71,71 +71,6 @@ export const INSTRUMENTS = {
       },
     ],
   },
-
-  classical: {
-    id: 'classical',
-    name: 'Classical Guitar',
-    icon: 'music',
-    stringCount: 6,
-    tuning: ['E2', 'A2', 'D3', 'G3', 'B3', 'E4'],
-    synthConfig: {
-      type: 'PluckSynth',
-      options: {
-        attackNoise: 0.8,
-        dampening: 5000,
-        resonance: 0.98,
-      },
-    },
-    effects: [
-      {
-        type: 'Reverb',
-        options: { decay: 2.0, wet: 0.35 },
-      },
-    ],
-  },
-
-  bass: {
-    id: 'bass',
-    name: 'Bass Guitar',
-    icon: 'activity',
-    stringCount: 4,
-    tuning: ['E1', 'A1', 'D2', 'G2'],
-    synthConfig: {
-      type: 'MonoSynth',
-      options: {
-        oscillator: { type: 'triangle' },
-        envelope: {
-          attack: 0.02,
-          decay: 0.4,
-          sustain: 0.7,
-          release: 1.2,
-        },
-        filterEnvelope: {
-          attack: 0.02,
-          decay: 0.3,
-          sustain: 0.4,
-          release: 0.8,
-          baseFrequency: 100,
-          octaves: 2,
-        },
-        filter: {
-          type: 'lowpass',
-          frequency: 800,
-          Q: 1,
-        },
-      },
-    },
-    effects: [
-      {
-        type: 'Compressor',
-        options: { threshold: -20, ratio: 4, attack: 0.01, release: 0.2 },
-      },
-      {
-        type: 'Reverb',
-        options: { decay: 0.8, wet: 0.1 },
-      },
-    ],
-  },
 };
 
 // ──────────────────── String Visualisation Colors ────────────────────
@@ -154,9 +89,9 @@ export const STRING_COLORS = [
 
 /**
  * Retrieve an instrument config by its `id`.
- * @param {string} id  One of 'acoustic', 'electric', 'classical', 'bass'.
- * @returns {object|undefined}
+ * @param {string} id  One of 'acoustic', 'electric'.
+ * @returns {object}
  */
 export function getInstrument(id) {
-  return INSTRUMENTS[id];
+  return INSTRUMENTS[id] || INSTRUMENTS.acoustic;
 }

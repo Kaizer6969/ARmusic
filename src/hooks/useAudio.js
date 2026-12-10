@@ -1,23 +1,30 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import audioEngine, { AudioEngine } from '../services/audioEngine';
 
-export function useAudio() {
+export function useAudio(initialInstrument = 'acoustic') {
   const [isReady, setIsReady] = useState(false);
-  const [currentInstrument, setCurrentInstrumentState] = useState('acoustic');
+  const [currentInstrument, setCurrentInstrumentState] = useState(initialInstrument);
   const [volume, setVolumeState] = useState(0.85);
   const [tuning, setTuningState] = useState(['E2', 'A2', 'D3', 'G3', 'B3', 'E4']);
   const [effects, setEffectsState] = useState({});
+  const desiredInstrumentRef = useRef(initialInstrument);
 
-  const initAudio = useCallback(async () => {
+  useEffect(() => {
+    desiredInstrumentRef.current = currentInstrument;
+  }, [currentInstrument]);
+
+  const initAudio = useCallback(async (instrumentOverride = null) => {
     try {
       const wasReady = audioEngine.isReady;
+      const targetInstrument = instrumentOverride || desiredInstrumentRef.current || 'acoustic';
       // Always call audioEngine.init() inside the user click gesture so Tone.start()
       // resumes the AudioContext and verifies Tone.context.state === 'running'
       await audioEngine.init();
       if (!wasReady) {
-        audioEngine.loadInstrument('acoustic');
+        audioEngine.loadInstrument(targetInstrument);
         audioEngine.setMasterVolume(volume);
-        setCurrentInstrumentState('acoustic');
+        setCurrentInstrumentState(targetInstrument);
+        desiredInstrumentRef.current = targetInstrument;
         setTuningState(audioEngine.getTuning());
         setEffectsState(audioEngine.getEffects());
       }
@@ -30,11 +37,15 @@ export function useAudio() {
   }, [volume]);
 
   const setInstrument = useCallback(async (instrumentId) => {
+    desiredInstrumentRef.current = instrumentId;
+    setCurrentInstrumentState(instrumentId);
     if (!audioEngine.isReady) {
-      await initAudio();
+      await initAudio(instrumentId);
     }
     try {
-      audioEngine.loadInstrument(instrumentId);
+      if (audioEngine.getCurrentInstrument() !== instrumentId) {
+        audioEngine.loadInstrument(instrumentId);
+      }
       setCurrentInstrumentState(instrumentId);
       setTuningState(audioEngine.getTuning());
       setEffectsState(audioEngine.getEffects());
@@ -65,6 +76,12 @@ export function useAudio() {
   const playMutedStrum = useCallback((direction = 'down', velocity = 0.75) => {
     if (audioEngine.isReady) {
       audioEngine.playMutedStrum(direction, velocity);
+    }
+  }, []);
+
+  const playWrongChordStrum = useCallback((wrongNotes = null, direction = 'down', velocity = 0.8) => {
+    if (audioEngine.isReady) {
+      audioEngine.playWrongChordStrum(wrongNotes, direction, velocity);
     }
   }, []);
 
@@ -128,6 +145,7 @@ export function useAudio() {
     playString,
     playStrum,
     playMutedStrum,
+    playWrongChordStrum,
     muteAll,
     setEffect,
     toggleEffect,

@@ -13,6 +13,9 @@ import {
   Sparkles,
   Menu,
   X,
+  Contrast,
+  Mic,
+  MicOff,
 } from 'lucide-react';
 import ChordDiagram from './ChordDiagram';
 import {
@@ -472,6 +475,11 @@ export default function LandingPage({
   colorBlindMode = 'standard',
   onColorBlindCycle,
   onColorBlindSelect,
+  lowVisionMode = false,
+  onLowVisionToggle,
+  voiceCommandsEnabled = false,
+  voiceCommandsState = null,
+  onVoiceCommandsToggle,
   theme = 'dark',
   onThemeToggle,
 }) {
@@ -616,6 +624,58 @@ export default function LandingPage({
           </div>
 
           <div className="flex items-center gap-2">
+            {onVoiceCommandsToggle && (
+              <button
+                type="button"
+                onClick={onVoiceCommandsToggle}
+                role="switch"
+                aria-checked={voiceCommandsEnabled}
+                aria-label={voiceCommandsEnabled ? 'Disable Voice Commands' : 'Enable Voice Commands'}
+                title='Hands-Free Voice Commands (Say "Start AR", "Next chord", "Strum", "Play C Major")'
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-bold border transition-all duration-300 ${
+                  voiceCommandsEnabled
+                    ? voiceCommandsState?.error
+                      ? 'bg-rose-600 border-rose-400 text-white shadow-md'
+                      : 'bg-emerald-500/20 border-emerald-500 text-emerald-900 dark:text-emerald-200 shadow-md'
+                    : 'bg-slate-100/90 border-slate-200 text-slate-700 hover:bg-slate-200/80 dark:bg-white/5 dark:border-white/10 dark:text-zinc-300 dark:hover:bg-white/10'
+                }`}
+              >
+                {voiceCommandsEnabled && !voiceCommandsState?.error ? (
+                  <Mic className={`w-3.5 h-3.5 text-emerald-500 ${voiceCommandsState?.isListening ? 'animate-pulse' : ''}`} aria-hidden="true" />
+                ) : (
+                  <MicOff className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
+                )}
+                <span className="hidden md:inline">
+                  {!voiceCommandsEnabled
+                    ? 'Voice Mic'
+                    : voiceCommandsState?.error
+                      ? 'Mic Blocked'
+                      : voiceCommandsState?.lastCommandLabel
+                        ? `✓ ${voiceCommandsState.lastCommandLabel}`
+                        : 'Listening...'}
+                </span>
+              </button>
+            )}
+
+            {onLowVisionToggle && (
+              <button
+                type="button"
+                onClick={onLowVisionToggle}
+                role="switch"
+                aria-checked={lowVisionMode}
+                aria-label={lowVisionMode ? 'Disable Low Vision Mode' : 'Enable Low Vision Mode'}
+                title="Low Vision / Legally Blind Mode (High-Contrast Yellow/Black, Large UI & Thick AR Strings — Shortcut: L)"
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-bold border transition-all duration-300 ${
+                  lowVisionMode
+                    ? 'bg-crimson border-crimson text-black shadow-md'
+                    : 'bg-slate-100/90 border-slate-200 text-slate-700 hover:bg-slate-200/80 dark:bg-white/5 dark:border-white/10 dark:text-zinc-300 dark:hover:bg-white/10'
+                }`}
+              >
+                <Contrast className={`w-3.5 h-3.5 ${lowVisionMode ? 'text-black' : 'text-amber-500'}`} aria-hidden="true" />
+                <span className="hidden sm:inline">{lowVisionMode ? 'Low Vision: ON' : 'Low Vision'}</span>
+              </button>
+            )}
+
             {onThemeToggle && (
               <button
                 onClick={onThemeToggle}
@@ -670,6 +730,39 @@ export default function LandingPage({
           </div>
         </nav>
 
+        {/* Actionable Voice Command Diagnostic Alert on Landing Page */}
+        {voiceCommandsEnabled && voiceCommandsState?.error && (
+          <div
+            role="alert"
+            className="mt-2 max-w-2xl mx-auto px-4 py-3 rounded-2xl bg-rose-950/95 border-2 border-rose-400 text-white shadow-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs font-semibold"
+          >
+            <div className="flex items-start gap-2">
+              <MicOff className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" aria-hidden="true" />
+              <span className="leading-snug">{voiceCommandsState.error}</span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {voiceCommandsState.canUsePulseFallback && voiceCommandsState.enablePulseFallback && (
+                <button
+                  type="button"
+                  onClick={voiceCommandsState.enablePulseFallback}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-400 text-black font-extrabold hover:bg-emerald-300 shrink-0"
+                >
+                  Offline Voice/Clap Mode
+                </button>
+              )}
+              {voiceCommandsState.isSupported && voiceCommandsState.retry && (
+                <button
+                  type="button"
+                  onClick={voiceCommandsState.retry}
+                  className="px-2.5 py-1.5 rounded-lg bg-white text-black font-bold hover:opacity-90 shrink-0"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Mobile Dropdown Pill */}
         {mobileMenuOpen && (
           <div className="lg:hidden mt-2 max-w-6xl mx-auto p-4 rounded-3xl bg-white/95 dark:bg-zinc-950/95 border border-slate-200 dark:border-white/10 backdrop-blur-xl shadow-2xl flex flex-col gap-2 text-sm font-semibold">
@@ -712,9 +805,9 @@ export default function LandingPage({
             </h1>
 
             <p className="text-base sm:text-lg text-slate-600 dark:text-zinc-400 max-w-xl leading-relaxed">
-              ARmonize projects a responsive 6-string acoustic guitar onto your live camera feed.
-              Form chords with natural finger signs on your left hand and strum standing-wave strings
-              with your right—zero physical hardware required.
+              ARmonize projects a responsive 6-string Acoustic or Electric guitar onto your live camera feed.
+              Form chords with natural finger signs on your left hand, dial in Distortion, Reverb, and Delay pedals,
+              and strum standing-wave strings with your right—zero physical hardware required.
             </p>
 
             {/* Button-in-Button CTAs */}
@@ -971,18 +1064,18 @@ export default function LandingPage({
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-[#090a10] via-transparent to-black/30" />
                 <div className="absolute top-4 left-4 px-3 py-1 rounded-full bg-black/65 border border-white/15 backdrop-blur-md text-[10px] font-mono uppercase tracking-widest text-amber-300">
-                  Tone.js Polyphonic Acoustic DSP
+                  Tone.js Acoustic &amp; Electric Multi-Sample DSP
                 </div>
               </div>
 
               <div className="p-6 sm:p-8 space-y-4">
                 <h3 className="font-display text-2xl sm:text-3xl font-bold text-slate-950 dark:text-white">
-                  Standing-Wave String Physics & Body Resonance EQ
+                  Real Guitar Multi-Samples &amp; Live Stompbox Pedalboard
                 </h3>
                 <p className="text-sm sm:text-base text-slate-600 dark:text-zinc-400 leading-relaxed">
-                  Each of the 6 strings runs on its own dedicated polyphonic voice with `15–25ms`
-                  velocity-adaptive stagger, dreadnought `185Hz` spruce body warmth EQ, studio room
-                  reverb, and real `/samples/acoustic/` `Tone.Sampler` support.
+                  Each of the 6 strings runs on its own dedicated polyphonic voice with 15–25ms
+                  velocity-adaptive stagger, real recorded Acoustic &amp; Electric multi-samples,
+                  and a live Electric Pedalboard with Distortion, Reverb, Delay, and 1-click Tone Presets.
                 </p>
               </div>
             </div>
@@ -1176,7 +1269,7 @@ export default function LandingPage({
               Step Into the AR Guitar Studio
             </h2>
             <p className="text-sm sm:text-base text-slate-600 dark:text-zinc-400 max-w-lg mx-auto">
-              Raise your hands in front of your webcam and strum your first acoustic chord in seconds.
+              Raise your hands in front of your webcam and strum Acoustic or Electric chords in seconds.
             </p>
             <div className="pt-2 flex justify-center">
               <button
@@ -1200,7 +1293,7 @@ export default function LandingPage({
           <div className="flex items-center gap-2">
             <Guitar className="w-4 h-4 text-crimson" />
             <span className="font-bold text-slate-800 dark:text-zinc-300">ARmonize</span>
-            <span>• Spatial AR Acoustic Guitar Studio</span>
+            <span>• Spatial AR Acoustic &amp; Electric Guitar Studio</span>
           </div>
           <div>MediaPipe Vision • Tone.js Audio • 7-Mode Accessible</div>
         </div>

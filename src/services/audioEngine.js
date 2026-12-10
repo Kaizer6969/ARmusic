@@ -8,8 +8,6 @@ const TUNING_PRESETS = {
   halfStepDown: ['Eb2', 'Ab2', 'Db3', 'Gb3', 'Bb3', 'Eb4'],
 };
 
-const BASS_TUNING_STANDARD = ['E1', 'A1', 'D2', 'G2'];
-
 // Optional real-instrument samples live in public/samples/ and are served at /samples/.
 // public/samples/manifest.json lists which files exist per instrument, so nothing is
 // requested that isn't there (no 404s). Instruments without samples use the synth voices.
@@ -202,27 +200,21 @@ class AudioEngine {
 
   /**
    * Load an instrument by id. Disposes the previous instrument first.
-   * @param {'acoustic'|'electric'|'classical'|'bass'} instrumentId
+   * @param {'acoustic'|'electric'} instrumentId
    */
   loadInstrument(instrumentId) {
+    const resolvedId = instrumentId === 'electric' ? 'electric' : 'acoustic';
     const prevTuning = [...this._tuning];
     this._disposeCurrentInstrument();
 
-    switch (instrumentId) {
-      case 'acoustic':
-        this._buildAcousticGuitar();
-        break;
+    switch (resolvedId) {
       case 'electric':
         this._buildElectricGuitar();
         break;
-      case 'classical':
-        this._buildClassicalGuitar();
-        break;
-      case 'bass':
-        this._buildBassGuitar();
-        break;
+      case 'acoustic':
       default:
-        throw new Error(`Unknown instrument: ${instrumentId}`);
+        this._buildAcousticGuitar();
+        break;
     }
 
     // Preserve user's custom 6-string tuning when switching between 6-string guitars
@@ -230,8 +222,8 @@ class AudioEngine {
       this._tuning = prevTuning;
     }
 
-    this._currentInstrumentId = instrumentId;
-    this._attachSamples(instrumentId);
+    this._currentInstrumentId = resolvedId;
+    this._attachSamples(resolvedId);
   }
 
   getCurrentInstrument() {
@@ -346,6 +338,59 @@ class AudioEngine {
   }
 
   /**
+   * Play a noticeably wrong / dissonant / buzzed guitar strum when finger placement
+   * is incorrect in Assessment Mode, so the true chord only sounds when fingers match.
+   * @param {Array<string|null>} [wrongNotes] Optional wrong fretted notes per string
+   * @param {'down'|'up'} [direction='down']
+   * @param {number} [velocity=0.8]
+   */
+  playWrongChordStrum(wrongNotes = null, direction = 'down', velocity = 0.8) {
+    if (!this._ready) return;
+    const clampedVel = Math.max(0.25, Math.min(1, velocity));
+    const now = Tone.now();
+
+    // Default dissonant / off-key chord notes if none provided
+    const fallbackWrongNotes = ['F2', 'A#2', 'D#3', 'G#3', 'C4', 'F4'];
+    const notesToPlay =
+      Array.isArray(wrongNotes) && wrongNotes.some(Boolean)
+        ? wrongNotes
+        : fallbackWrongNotes;
+
+    const indices =
+      direction === 'up'
+        ? Array.from({ length: notesToPlay.length }, (_, i) => notesToPlay.length - 1 - i)
+        : Array.from({ length: notesToPlay.length }, (_, i) => i);
+
+    try {
+      // Subtle fret-buzz / dead-string rattle underneath the wrong notes
+      if (this._muteNoise && this._muteFilter && this._muteGain) {
+        this._muteFilter.frequency.setValueAtTime(980, now);
+        this._muteGain.gain.setValueAtTime(0.28 + clampedVel * 0.22, now);
+        this._muteNoise.triggerAttackRelease(0.055, now, clampedVel * 0.7);
+      }
+
+      let step = 0;
+      indices.forEach((stringIndex) => {
+        const rawNote = notesToPlay[stringIndex];
+        if (!rawNote || stringIndex >= this._strings.length) return;
+        // Slightly sour pitch offset on alternating strings so it's unmistakably off-key
+        let shiftedNote = rawNote;
+        try {
+          const semitoneShift = step % 2 === 0 ? 1 : -1;
+          shiftedNote = Tone.Frequency(rawNote).transpose(semitoneShift).toNote();
+        } catch {
+          shiftedNote = rawNote;
+        }
+        const stringVel = clampedVel * 0.72;
+        this.playString(stringIndex, shiftedNote, stringVel, now + (step * 28) / 1000);
+        step++;
+      });
+    } catch (err) {
+      console.warn('AudioEngine: failed to play wrong chord strum:', err);
+    }
+  }
+
+  /**
    * Immediately silence a single string.
    * @param {number} stringIndex 0-based
    */
@@ -435,7 +480,9 @@ class AudioEngine {
 
     for (const [key, value] of Object.entries(params)) {
       if (key === 'wet') {
-        node.wet.rampTo(value, 0.05);
+        if (entry.enabled) {
+          node.wet.rampTo(value, 0.05);
+        }
       } else if (node[key] !== undefined) {
         // Handle Tone.Signal properties vs plain values
         if (node[key] && typeof node[key].rampTo === 'function') {
@@ -578,11 +625,12 @@ class AudioEngine {
       for (const s of this._strings) {
         if (s.sampler) continue;
         // Tone.Sampler is polyphonic, pitch-shifting across strings & frets cleanly
-        s.sampler = new Tone.Sampler({ urls, release: 1.1 }).connect(s.gain);
+        const release = instrumentId === 'electric' ? 1.4 : 1.1;
+        s.sampler = new Tone.Sampler({ urls, release }).connect(s.gain);
       }
-      if (instrumentId === 'acoustic') {
+      if (instrumentId === 'acoustic' || instrumentId === 'electric') {
         console.info(
-          `[ARmonize Audio] Loaded Tone.Sampler real acoustic samples from /samples/acoustic/ (${Object.keys(urls).join(', ')})`
+          `[ARmonize Audio] Loaded Tone.Sampler real ${instrumentId} samples from /samples/${instrumentId}/ (${Object.keys(urls).join(', ')})`
         );
       }
     };
@@ -736,8 +784,8 @@ class AudioEngine {
 
     // Effects chain: Distortion -> FeedbackDelay -> Reverb
     const distortion = new Tone.Distortion({
-      distortion: 0.4,
-      wet: 0.3,
+      distortion: 0.28,
+      wet: 0.22,
     });
 
     const delay = new Tone.FeedbackDelay({
@@ -751,7 +799,7 @@ class AudioEngine {
     this._effects.set('distortion', {
       node: distortion,
       enabled: true,
-      params: { distortion: 0.4, wet: 0.3 },
+      params: { distortion: 0.28, wet: 0.22 },
     });
     this._effects.set('delay', {
       node: delay,
@@ -766,88 +814,6 @@ class AudioEngine {
 
     const gains = this._strings.map((s) => s.gain);
     this._chainToMaster(gains, [distortion, delay, reverb]);
-  }
-
-  // ── Classical Guitar ───────────────────────────────────────────────────────
-
-  _buildClassicalGuitar() {
-    this._stringCount = 6;
-    this._tuning = [...TUNING_PRESETS.standard];
-    this._strings = [];
-
-    // ► SWAP POINT: Replace PluckSynth with Tone.Sampler loaded from
-    //   real classical guitar .mp3/.wav samples to upgrade sound fidelity.
-    for (let i = 0; i < 6; i++) {
-      const synth = new Tone.PluckSynth({
-        attackNoise: 0.8,
-        dampening: 5000,
-        resonance: 0.98,
-        release: 1.8,
-      });
-      this._strings.push(this._makeStringVoice(synth));
-    }
-
-    // Effects chain: Reverb
-    const reverb = new Tone.Reverb({ decay: 2.5, wet: 0.3 });
-
-    this._effects.set('reverb', {
-      node: reverb,
-      enabled: true,
-      params: { roomSize: 0.5, wet: 0.3 },
-    });
-
-    const gains = this._strings.map((s) => s.gain);
-    this._chainToMaster(gains, [reverb]);
-  }
-
-  // ── Bass Guitar ────────────────────────────────────────────────────────────
-
-  _buildBassGuitar() {
-    this._stringCount = 4;
-    this._tuning = [...BASS_TUNING_STANDARD];
-    this._strings = [];
-
-    // ► SWAP POINT: Replace MonoSynth with Tone.Sampler loaded from
-    //   real bass guitar .mp3/.wav samples to upgrade sound fidelity.
-    for (let i = 0; i < 4; i++) {
-      const synth = new Tone.MonoSynth({
-        oscillator: { type: 'triangle' },
-        filter: {
-          type: 'lowpass',
-          frequency: 800,
-          rolloff: -24,
-        },
-        envelope: {
-          attack: 0.02,
-          decay: 0.3,
-          sustain: 0.7,
-          release: 1.0,
-        },
-      });
-      this._strings.push(this._makeStringVoice(synth));
-    }
-
-    // Effects chain: Compressor -> Reverb
-    const compressor = new Tone.Compressor({
-      threshold: -15,
-      ratio: 6,
-    });
-
-    const reverb = new Tone.Reverb({ decay: 1.0, wet: 0.1 });
-
-    this._effects.set('compressor', {
-      node: compressor,
-      enabled: true,
-      params: { threshold: -15, ratio: 6 },
-    });
-    this._effects.set('reverb', {
-      node: reverb,
-      enabled: true,
-      params: { roomSize: 0.2, wet: 0.1 },
-    });
-
-    const gains = this._strings.map((s) => s.gain);
-    this._chainToMaster(gains, [compressor, reverb]);
   }
 }
 

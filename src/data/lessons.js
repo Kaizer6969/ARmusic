@@ -136,6 +136,77 @@ const lessons = [
       minAccuracyPercent: 55,
     },
   },
+
+  // ───────────── Lesson 6: Pop Anthem 4-Chord Play-Along ─────────────
+  {
+    id: 'lesson-pop-progression',
+    title: 'Pop Anthem 4-Chord Play-Along',
+    description:
+      'Play the iconic I–V–vi–IV chord progression (G – D – Em – C) heard in hundreds of hit acoustic and pop songs.',
+    difficulty: 2,
+    chords: ['G', 'D', 'Em', 'C'],
+    sequence: [
+      { chordId: 'G', beats: 4, instruction: 'Bar 1: Strum G Major steadily — anchor your ring finger.' },
+      { chordId: 'D', beats: 4, instruction: 'Bar 2: Pivot smoothly into D Major (top 4 strings).' },
+      { chordId: 'Em', beats: 4, instruction: 'Bar 3: Drop into E Minor — let all 6 strings ring warm.' },
+      { chordId: 'C', beats: 4, instruction: 'Bar 4: Lift into C Major — watch the muted low E.' },
+      { chordId: 'G', beats: 4, instruction: 'Chorus Loop: Back to G Major on beat 1!' },
+      { chordId: 'D', beats: 4, instruction: 'Chorus Loop: Bright D Major — keep your strumming hand moving.' },
+      { chordId: 'Em', beats: 4, instruction: 'Chorus Loop: Full E Minor — feel the groove.' },
+      { chordId: 'C', beats: 4, instruction: 'Chorus Loop: Resolve on C Major — clean sustain!' },
+    ],
+    completionCriteria: {
+      minCorrectStrums: 8,
+      minAccuracyPercent: 65,
+    },
+  },
+
+  // ───────────── Lesson 7: Electric Arena Rock Riff ─────────────
+  {
+    id: 'lesson-electric-arena-riff',
+    title: 'Electric Arena Rock Riff',
+    description:
+      'Switch to Electric Guitar with Crunch or Lead pedals and drive this high-energy rock progression (E5 – G – A5 – D).',
+    difficulty: 3,
+    chords: ['E5', 'G', 'A5', 'D'],
+    sequence: [
+      { chordId: 'E5', beats: 4, instruction: 'Riff Bar 1: Drive E5 with Distortion ON for thick low-end crunch.' },
+      { chordId: 'G', beats: 4, instruction: 'Riff Bar 2: Open up to G Major — big arena resonance!' },
+      { chordId: 'A5', beats: 4, instruction: 'Riff Bar 3: Punch into A5 — tight down-strums.' },
+      { chordId: 'D', beats: 4, instruction: 'Riff Bar 4: Lift with D Major before dropping back to E5.' },
+      { chordId: 'E5', beats: 4, instruction: 'Outro Riff: Slam E5 — feel the sustain!' },
+      { chordId: 'A5', beats: 4, instruction: 'Outro Riff: Power into A5!' },
+      { chordId: 'E5', beats: 4, instruction: 'Final Hit: Big E5 ring-out!' },
+    ],
+    completionCriteria: {
+      minCorrectStrums: 7,
+      minAccuracyPercent: 65,
+    },
+  },
+
+  // ───────────── Lesson 8: Electric Power Chord Essentials ─────────────
+  {
+    id: 'lesson-electric-power-essentials',
+    title: 'Electric Power Chord Essentials',
+    description:
+      'Master the core electric guitar power chords (E5, G5, A5, C5, D5, F5, B5) with tight muting and movable shapes.',
+    difficulty: 2,
+    chords: ['E5', 'G5', 'A5', 'C5', 'D5', 'F5', 'B5'],
+    sequence: [
+      { chordId: 'E5', beats: 4, instruction: 'Start with E5 — heavy open-string low E crunch.' },
+      { chordId: 'G5', beats: 4, instruction: 'Slide up to G5 (fret 3) — keep upper strings muted.' },
+      { chordId: 'A5', beats: 4, instruction: 'Drop to A5 — root on open A string, mute low E.' },
+      { chordId: 'C5', beats: 4, instruction: 'Shift to C5 (fret 3 on A string) — tight rock punch.' },
+      { chordId: 'D5', beats: 4, instruction: 'Open D5 — crisp high-mid crunch on strings D, G, B.' },
+      { chordId: 'F5', beats: 4, instruction: 'F5 on fret 1 — heavy low-end without a full barre.' },
+      { chordId: 'B5', beats: 4, instruction: 'B5 on fret 2 (A string) — clean 3-string power hit.' },
+      { chordId: 'E5', beats: 4, instruction: 'Resolve back to E5 — let it sustain!' },
+    ],
+    completionCriteria: {
+      minCorrectStrums: 8,
+      minAccuracyPercent: 65,
+    },
+  },
 ];
 
 export default lessons;

@@ -1,7 +1,15 @@
 import React, { useEffect, useRef } from 'react';
+import { Sun, ZoomIn, ZoomOut, CheckCircle2 } from 'lucide-react';
 import { DEFAULT_STRUM_ZONE, HAND_CONNECTIONS, toRawZone } from '../services/handTracking';
 import { getColorBlindPalette } from '../services/colorBlindConfig';
 import { getChordById } from '../data/chords';
+import {
+  evaluateChordPlacement,
+  getDefaultDraggedFingers,
+  screenToGuitarLocal,
+} from '../services/chordAssessment';
+import { useARGuidance } from '../hooks/useARGuidance';
+import accessibilityAudio from '../services/accessibilityAudio';
 
 export function ARView({
   videoRef,
@@ -23,10 +31,19 @@ export function ARView({
   debugMode = false,
   colorBlindMode = 'standard',
   theme = 'dark',
+  lowVisionMode = false,
+  lowVisionDimmer = 0.82,
+  voiceGuidance = false,
+  audioCues = false,
+  hapticFeedback = true,
   lastStrumFeedback = null,
   onStringPositionsCalculated = null,
   onDirectStrum = null,
   anchorMode = 'fixed', // 'fixed' (locked guitar) | 'dynamic' (follows hands)
+  assessmentConfig = null,
+  onAssessmentEval = null,
+  onAssessmentFingerDrop = null,
+  assessmentResetNonce = 0,
 }) {
   const animFrameRef = useRef(null);
   const vibratingStringsRef = useRef(new Map());
@@ -34,6 +51,63 @@ export function ARView({
   const strumTrailRef = useRef([]);
   const fpsRef = useRef({ lastTime: performance.now(), frames: 0, fps: 60 });
   const lastReportedStringsRef = useRef([]);
+  const lastAssessmentSyncRef = useRef(0);
+
+  // Live AR lighting & body-to-guitar distance analyzer
+  const hasActiveCameraStream = Boolean(isCameraOn && stream);
+  const { guidance, guidanceRef } = useARGuidance(videoRef, handDataRef, hasActiveCameraStream);
+
+  // Phase 2 HCI: Spoken Voice Guidance, Stereo Audio Radar & Haptics for AR Lighting/Distance
+  useEffect(() => {
+    if (!hasActiveCameraStream) return;
+    if (!voiceGuidance && !audioCues) return;
+    accessibilityAudio.announceGuidance(guidance);
+  }, [
+    hasActiveCameraStream,
+    voiceGuidance,
+    audioCues,
+    guidance.lightingStatus,
+    guidance.distanceStatus,
+    guidance.justAligned,
+    guidance.horizontalOffset,
+  ]);
+
+  // Phase 2 HCI: Debounced Strum-Zone Entry / Exit Earcon + Haptic Pulse + Voice Prompt
+  const isHandInStrumZone = Boolean(handData?.strummingHand?.isInZone);
+  const prevInZoneRef = useRef(false);
+  const zoneDebounceRef = useRef(null);
+
+  useEffect(() => {
+    if (!hasActiveCameraStream) {
+      prevInZoneRef.current = false;
+      if (zoneDebounceRef.current) {
+        clearTimeout(zoneDebounceRef.current);
+        zoneDebounceRef.current = null;
+      }
+      return;
+    }
+
+    if (isHandInStrumZone === prevInZoneRef.current) return;
+
+    if (zoneDebounceRef.current) clearTimeout(zoneDebounceRef.current);
+    // 180ms stability window prevents rapid boundary jitter chimes
+    zoneDebounceRef.current = setTimeout(() => {
+      if (isHandInStrumZone !== prevInZoneRef.current) {
+        prevInZoneRef.current = isHandInStrumZone;
+        if (voiceGuidance || audioCues || (hapticFeedback && lowVisionMode)) {
+          accessibilityAudio.announceZoneTransition(isHandInStrumZone);
+        }
+      }
+      zoneDebounceRef.current = null;
+    }, 180);
+
+    return () => {
+      if (zoneDebounceRef.current) {
+        clearTimeout(zoneDebounceRef.current);
+        zoneDebounceRef.current = null;
+      }
+    };
+  }, [hasActiveCameraStream, isHandInStrumZone, voiceGuidance, audioCues, hapticFeedback, lowVisionMode]);
 
   const latestPropsRef = useRef({
     handData,
@@ -45,10 +119,16 @@ export function ARView({
     anchorMode,
     colorBlindMode,
     theme,
-    hasCameraStream: Boolean(isCameraOn && stream),
+    lowVisionMode,
+    lowVisionDimmer,
+    hasCameraStream: hasActiveCameraStream,
     onStringPositionsCalculated,
     trackingDelegate,
     trackingStatus,
+    assessmentConfig,
+    onAssessmentEval,
+    onAssessmentFingerDrop,
+    guidanceRef,
   });
   latestPropsRef.current = {
     handData,
@@ -60,10 +140,16 @@ export function ARView({
     anchorMode,
     colorBlindMode,
     theme,
-    hasCameraStream: Boolean(isCameraOn && stream),
+    lowVisionMode,
+    lowVisionDimmer,
+    hasCameraStream: hasActiveCameraStream,
     onStringPositionsCalculated,
     trackingDelegate,
     trackingStatus,
+    assessmentConfig,
+    onAssessmentEval,
+    onAssessmentFingerDrop,
+    guidanceRef,
   };
 
   // Smooth anti-jitter pose state + tracking hold persistence
@@ -81,6 +167,24 @@ export function ARView({
   });
 
   const pointerDragRef = useRef({ isDown: false, lastY: 0, startY: 0 });
+  const containerRef = useRef(null);
+  const viewportRef = useRef({ width: 1, height: 1, visX: 0, visY: 0, displayScale: 1 });
+  const draggedFingersRef = useRef({});
+  const activeDragFingerRef = useRef(null);
+
+  // Reset draggable fingertips whenever the assessment chord or reset nonce changes
+  useEffect(() => {
+    if (assessmentConfig?.isActive && activeChord) {
+      draggedFingersRef.current = getDefaultDraggedFingers(
+        activeChord,
+        instrument?.stringCount || 6
+      );
+      activeDragFingerRef.current = null;
+    } else {
+      draggedFingersRef.current = {};
+      activeDragFingerRef.current = null;
+    }
+  }, [assessmentConfig?.isActive, activeChord?.id, instrument?.stringCount, assessmentResetNonce]);
 
   // Ensure MediaStream always attaches when <video> mounts or stream changes
   useEffect(() => {
@@ -236,10 +340,15 @@ export function ARView({
         anchorMode: curAnchorMode,
         colorBlindMode: curColorBlindMode,
         theme: curTheme,
+        lowVisionMode: curLowVisionMode,
         hasCameraStream: curHasCameraStream,
         onStringPositionsCalculated: curOnStrings,
         trackingDelegate: curDelegate,
+        assessmentConfig: curAssessmentConfig,
+        onAssessmentEval: curOnAssessmentEval,
+        guidanceRef: curGuidanceRef,
       } = latestPropsRef.current;
+      const curGuidance = curGuidanceRef?.current || null;
 
       // Read live 60Hz landmarks from mutable ref when available (zero React re-render lag)
       const curHandData = curHandDataRef?.current ?? propHandData;
@@ -268,6 +377,7 @@ export function ARView({
       const visH = clientH / displayScale;
       const visX = (width - visW) / 2;
       const visY = (height - visH) / 2;
+      viewportRef.current = { width, height, visX, visY, displayScale };
 
       const now = performance.now();
 
@@ -443,23 +553,47 @@ export function ARView({
       // 1. Instrument-Aware Body, Wood Grain, Pickguard & Contours
       drawRealisticGuitarBody(ctx, palette, instrumentId);
 
-      // 2. Soundhole & Rosette (Acoustic/Classical) OR Pickups & Hardware (Electric/Bass)
-      drawSoundholeOrPickups(ctx, rightHand?.isInZone, palette, instrumentId, stringCount);
+      // 2. Soundhole & Rosette (Acoustic) OR Pickups & Hardware (Electric)
+      drawSoundholeOrPickups(ctx, rightHand?.isInZone, palette, instrumentId, stringCount, curLowVisionMode);
 
       // 3. Sculpted Bridge, Saddle & Tail Hardware
       drawRealisticBridge(ctx, stringCount, palette, instrumentId);
 
       // Resolve live chord displayed on the AR fretboard:
-      // When fretting hand is raised, illuminate its live finger-sign chord (or muted state);
-      // otherwise preview the selected target chord.
+      // In Assessment Mode, always evaluate real fingertip placement against the target chord.
+      // Otherwise, when fretting hand is raised, illuminate its live finger-sign chord.
+      const isAssessmentActive = Boolean(curAssessmentConfig?.isActive);
+      const assessmentHideDots = Boolean(curAssessmentConfig?.hideDots);
+      let liveAssessmentEval = null;
+
+      if (isAssessmentActive && curActiveChord) {
+        liveAssessmentEval = evaluateChordPlacement(
+          curActiveChord,
+          leftHand,
+          pose,
+          width,
+          height,
+          stringCount,
+          draggedFingersRef.current
+        );
+        if (curOnAssessmentEval && now - lastAssessmentSyncRef.current >= 95) {
+          lastAssessmentSyncRef.current = now;
+          curOnAssessmentEval(liveAssessmentEval);
+        }
+      }
+
       const detectedSign = curHandData?.detectedChord;
       const hasFrettingHand = Boolean(leftHand);
       const liveDetectedChordObj = detectedSign?.id ? getChordById(detectedSign.id) : null;
-      const displayChord = hasFrettingHand ? liveDetectedChordObj : curActiveChord;
-      const isChordIlluminated = Boolean(hasFrettingHand && liveDetectedChordObj);
-      const isTargetMatch = Boolean(
-        isChordIlluminated && curActiveChord && liveDetectedChordObj.id === curActiveChord.id
-      );
+      const displayChord = isAssessmentActive
+        ? (assessmentHideDots ? null : curActiveChord)
+        : (hasFrettingHand ? liveDetectedChordObj : curActiveChord);
+      const isChordIlluminated = isAssessmentActive
+        ? Boolean(liveAssessmentEval?.isChordCorrect)
+        : Boolean(hasFrettingHand && liveDetectedChordObj);
+      const isTargetMatch = isAssessmentActive
+        ? Boolean(liveAssessmentEval?.isChordCorrect)
+        : Boolean(isChordIlluminated && curActiveChord && liveDetectedChordObj.id === curActiveChord.id);
 
       // 4. Rosewood/Ebony Fretboard, Pearl Inlays, Frets, Live Chord Banner & Illuminated Markers
       drawRealisticFretboard(
@@ -477,6 +611,10 @@ export function ARView({
           isTargetMatch,
           targetChord: curActiveChord,
           instrumentId,
+          isAssessmentActive,
+          assessmentHideDots,
+          assessmentEval: liveAssessmentEval,
+          assessmentHoldProgress: curAssessmentConfig?.holdProgress || 0,
         }
       );
 
@@ -484,12 +622,13 @@ export function ARView({
       drawHeadstock(ctx, palette, instrumentId, stringCount);
 
       // 6. Strings with Damped Standing-Wave Sine Vibration & Harmonic Flash
-      drawRealisticStrings(ctx, stringCount, displayChord, now, palette, isChordIlluminated, instrumentId);
+      drawRealisticStrings(ctx, stringCount, displayChord, now, palette, isChordIlluminated, instrumentId, curLowVisionMode);
 
       ctx.restore();
 
       // ── Z-Layer 3: Real Live-Video Hand Occlusion (Fingers wrap IN FRONT of fretboard & strings) ──
-      if (hasVideoFrame && (leftHand || rightHand)) {
+      // Skipped in Low Vision Mode so dimmed room pixels never cover the high-contrast strings & beacons.
+      if (!curLowVisionMode && hasVideoFrame && (leftHand || rightHand)) {
         drawHandOcclusionWrap(ctx, video, width, height, leftHand, rightHand);
       }
 
@@ -502,11 +641,44 @@ export function ARView({
 
       // 8. DUAL HAND TRACKING INDICATORS (raw MediaPipe space; CSS scaleX(-1) mirrors with video)
       if (leftHand) {
-        drawFrettingHand(ctx, width, height, leftHand, now, palette, curDebugMode || palette.useShapeCues);
+        drawFrettingHand(
+          ctx,
+          width,
+          height,
+          leftHand,
+          now,
+          palette,
+          curDebugMode || palette.useShapeCues || curLowVisionMode,
+          curLowVisionMode
+        );
+      }
+
+      if (isAssessmentActive && liveAssessmentEval) {
+        ctx.save();
+        enterScreenSpace(ctx, width);
+        drawAssessmentFingerOverlay(
+          ctx,
+          width,
+          height,
+          liveAssessmentEval,
+          curAssessmentConfig,
+          now,
+          pose
+        );
+        ctx.restore();
       }
 
       if (rightHand) {
-        drawStrummingHand(ctx, width, height, rightHand, now, palette, curDebugMode || palette.useShapeCues);
+        drawStrummingHand(
+          ctx,
+          width,
+          height,
+          rightHand,
+          now,
+          palette,
+          curDebugMode || palette.useShapeCues || curLowVisionMode,
+          curLowVisionMode
+        );
       } else if (!leftHand) {
         ctx.save();
         enterScreenSpace(ctx, width);
@@ -514,12 +686,20 @@ export function ARView({
         ctx.restore();
       }
 
-      // 8b. Alignment aids: STRUM_ZONE box (debug toggle) + index fingertip (landmark 8) dot
-      if (curDebugMode) {
-        drawStrumZoneDebug(ctx, width, height, curStrumZone || DEFAULT_STRUM_ZONE, rightHand, palette);
+      // 8b. Alignment aids: STRUM_ZONE box (debug OR Low Vision Mode) + index fingertip (landmark 8) dot
+      if (curDebugMode || curLowVisionMode) {
+        drawStrumZoneDebug(
+          ctx,
+          width,
+          height,
+          curStrumZone || DEFAULT_STRUM_ZONE,
+          rightHand,
+          palette,
+          curLowVisionMode
+        );
       }
       if (rightHand) {
-        drawFingertipDot(ctx, width, height, rightHand, palette);
+        drawFingertipDot(ctx, width, height, rightHand, palette, curLowVisionMode);
       }
 
       // 9 & 10. HUD layer: screen space, laid out in CSS pixels of the visible (cropped) area
@@ -531,9 +711,18 @@ export function ARView({
       // 9. Dual Hand Status Badges
       drawHandsHUD(ctx, clientW, clientH, curHandData, curAnchorMode, palette, isLightBackdrop);
 
+      // 9b. Subtle AR distance alignment brackets around the guitar when user needs to step back / move closer
+      if (
+        curHasCameraStream &&
+        curGuidance &&
+        (curGuidance.distanceStatus === 'too_close' || curGuidance.distanceStatus === 'too_far')
+      ) {
+        drawDistanceFitCue(ctx, clientW, clientH, curGuidance.distanceStatus, now);
+      }
+
       // 10. Debug Info
       if (curDebugMode) {
-        drawDebugOverlay(ctx, clientW, clientH, curHandData, pose, curDelegate, palette);
+        drawDebugOverlay(ctx, clientW, clientH, curHandData, pose, curDelegate, palette, curGuidance);
       }
       ctx.restore();
 
@@ -562,44 +751,259 @@ export function ARView({
       return (hand?.screenLandmarks || []).map((p) => ({ ...p, x: 1 - p.x }));
     }
 
-    // Debug: STRUM_ZONE bounding box, converted to raw MediaPipe X for this canvas
-    function drawStrumZoneDebug(ctx, w, h, zone, rightHand, palette) {
+    // Debug & Low-Vision: STRUM_ZONE bounding box, converted to raw MediaPipe X for this canvas
+    function drawStrumZoneDebug(ctx, w, h, zone, rightHand, palette, isLowVision = false) {
       const raw = toRawZone(zone);
       const active = !!rightHand?.isInZone;
-      ctx.save();
-      ctx.strokeStyle = active ? palette.zoneActiveHex : 'rgba(255, 255, 255, 0.45)';
-      ctx.fillStyle = active ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.025)';
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([6, 4]);
-      ctx.fillRect(raw.x * w, raw.y * h, raw.width * w, raw.height * h);
-      ctx.strokeRect(raw.x * w, raw.y * h, raw.width * w, raw.height * h);
-      ctx.setLineDash([]);
+      const rx = raw.x * w;
+      const ry = raw.y * h;
+      const rw = raw.width * w;
+      const rh = raw.height * h;
 
-      // Label at the box's on-screen top-left corner (= raw top-right)
-      ctx.font = 'bold 10px monospace';
-      ctx.fillStyle = active ? palette.zoneActiveHex : 'rgba(255, 255, 255, 0.7)';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'top';
-      fillTextUnmirrored(ctx, active ? 'STRUM_ZONE • ACTIVE' : 'STRUM_ZONE', (raw.x + raw.width) * w - 6, raw.y * h + 6);
+      ctx.save();
+      if (isLowVision) {
+        const boxColor = active ? '#00FF7F' : '#FFD600';
+        ctx.fillStyle = active ? 'rgba(0, 255, 127, 0.14)' : 'rgba(255, 214, 0, 0.08)';
+        ctx.fillRect(rx, ry, rw, rh);
+
+        // Bold black halo behind dashed border for 21:1 edge separation
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 8;
+        ctx.strokeRect(rx, ry, rw, rh);
+
+        ctx.strokeStyle = boxColor;
+        ctx.lineWidth = 4.5;
+        ctx.setLineDash(active ? [] : [14, 8]);
+        ctx.strokeRect(rx, ry, rw, rh);
+        ctx.setLineDash([]);
+
+        // High-contrast top banner inside the strum box
+        const label = active ? 'STRUM READY ✓' : 'STRUM ZONE';
+        ctx.font = '900 15px Inter, sans-serif';
+        const labelW = ctx.measureText(label).width + 20;
+        const labelH = 26;
+        const labelRightX = rx + rw - 8;
+        const labelTopY = ry + 8;
+
+        ctx.fillStyle = '#000000';
+        ctx.strokeStyle = boxColor;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.roundRect(labelRightX - labelW, labelTopY, labelW, labelH, 8);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = boxColor;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        fillTextUnmirrored(ctx, label, labelRightX - labelW / 2, labelTopY + labelH / 2);
+      } else {
+        ctx.strokeStyle = active ? palette.zoneActiveHex : 'rgba(255, 255, 255, 0.45)';
+        ctx.fillStyle = active ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.025)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([6, 4]);
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.strokeRect(rx, ry, rw, rh);
+        ctx.setLineDash([]);
+
+        // Label at the box's on-screen top-left corner (= raw top-right)
+        ctx.font = 'bold 10px monospace';
+        ctx.fillStyle = active ? palette.zoneActiveHex : 'rgba(255, 255, 255, 0.7)';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        fillTextUnmirrored(ctx, active ? 'STRUM_ZONE • ACTIVE' : 'STRUM_ZONE', rx + rw - 6, ry + 6);
+      }
       ctx.restore();
     }
 
     // Tracking dot on the strumming hand's index fingertip (landmark 8)
-    function drawFingertipDot(ctx, w, h, rightHand, palette) {
+    function drawFingertipDot(ctx, w, h, rightHand, palette, isLowVision = false) {
       const tip = rightHand.rawIndexTip || getRawLandmarks(rightHand)[8];
       if (!tip) return;
       const x = tip.x * w;
       const y = tip.y * h;
       ctx.save();
-      ctx.fillStyle = rightHand.isInZone ? palette.zoneActiveHex : '#FFFFFF';
-      ctx.strokeStyle = '#000000';
-      ctx.lineWidth = 1.5;
-      ctx.shadowBlur = 8;
-      ctx.shadowColor = ctx.fillStyle;
-      ctx.beginPath();
-      ctx.arc(x, y, 5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      if (isLowVision) {
+        const dotColor = rightHand.isInZone ? '#00FF7F' : '#FFD600';
+        ctx.fillStyle = dotColor;
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 4;
+        ctx.shadowBlur = 16;
+        ctx.shadowColor = dotColor;
+        ctx.beginPath();
+        ctx.arc(x, y, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // Outer high-visibility ring
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(x, y, 16, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = rightHand.isInZone ? palette.zoneActiveHex : '#FFFFFF';
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 1.5;
+        ctx.shadowBlur = 8;
+        ctx.shadowColor = ctx.fillStyle;
+        ctx.beginPath();
+        ctx.arc(x, y, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Assessment Mode: Live per-finger target tethers & draggable numbered fingertip badges (screen space)
+    function drawAssessmentFingerOverlay(ctx, w, h, evalData, config, now, pose) {
+      if (!evalData?.fingerResults?.length) return;
+      const hideDots = Boolean(config?.hideDots);
+      const pulse = 0.5 + 0.5 * Math.sin(now / 180);
+      const isDragMode = evalData.inputSource === 'drag';
+      const draggingFinger = activeDragFingerRef.current?.finger ?? null;
+
+      ctx.save();
+
+      // Subtle tray hint below the guitar neck when draggable fingertips are waiting
+      if (isDragMode && pose) {
+        const unplaced = evalData.fingerResults.filter((f) => !f.placed);
+        if (unplaced.length > 0) {
+          const avgScreenX =
+            unplaced.reduce((s, f) => s + (f.actualScreen ? f.actualScreen.x * w : 0), 0) /
+            unplaced.length;
+          const avgScreenY =
+            unplaced.reduce((s, f) => s + (f.actualScreen ? f.actualScreen.y * h : 0), 0) /
+            unplaced.length;
+          ctx.save();
+          ctx.font = 'bold 10px Inter, sans-serif';
+          const label = 'DRAG FINGERTIPS ONTO THE STRINGS';
+          const tw = ctx.measureText(label).width + 18;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(avgScreenX - tw / 2, avgScreenY + 20, tw, 20, 10);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#E2E8F0';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, avgScreenX, avgScreenY + 30.5);
+          ctx.restore();
+        }
+      }
+
+      evalData.fingerResults.forEach((fr) => {
+        const isBeingDragged = draggingFinger === fr.finger;
+        const isPlaced = Boolean(fr.placed);
+        // Green when correct, Red when wrong/misplaced, neutral slate when waiting in drag tray
+        const statusColor =
+          fr.status === 'correct'
+            ? '#22C55E'
+            : isPlaced || !isDragMode
+              ? '#EF4444'
+              : '#334155';
+
+        const tx = fr.targetScreen ? fr.targetScreen.x * w : null;
+        const ty = fr.targetScreen ? fr.targetScreen.y * h : null;
+        const ax = fr.actualScreen ? fr.actualScreen.x * w : null;
+        const ay = fr.actualScreen ? fr.actualScreen.y * h : null;
+
+        // 1. Dashed guide line from actual fingertip to target dot (when guided & placed/dragging & not yet correct)
+        if (!hideDots && tx !== null && ax !== null && fr.status !== 'correct' && (isPlaced || !isDragMode)) {
+          ctx.save();
+          ctx.strokeStyle = '#EF4444';
+          ctx.globalAlpha = 0.72;
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 5]);
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          ctx.lineTo(tx, ty);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
+
+        // 2. Pulsing target halo on fretboard (green when hit, red when wrong)
+        if (tx !== null && (!hideDots || fr.status === 'correct')) {
+          const haloColor =
+            fr.status === 'correct'
+              ? '#22C55E'
+              : isPlaced || evalData.hasWrongPlacedFinger
+                ? '#EF4444'
+                : '#94A3B8';
+          ctx.save();
+          ctx.strokeStyle = haloColor;
+          ctx.lineWidth = fr.status === 'correct' ? 3 : 2;
+          ctx.globalAlpha = fr.status === 'correct' ? 0.92 : 0.45 + pulse * 0.35;
+          ctx.beginPath();
+          ctx.arc(tx, ty, fr.status === 'correct' ? 15 : 13 + pulse * 3, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // 3. Numbered fingertip badge (1=Index, 2=Middle, 3=Ring, 4=Pinky)
+        if (ax !== null && ay !== null) {
+          const radius = isDragMode ? (isBeingDragged ? 16 : 14) : 11;
+          ctx.save();
+          if (isBeingDragged) {
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.globalAlpha = 0.65;
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.arc(ax, ay, radius + 5, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.globalAlpha = 1;
+          }
+
+          ctx.fillStyle = statusColor;
+          ctx.strokeStyle = isPlaced || fr.status === 'correct' ? '#FFFFFF' : '#CBD5E1';
+          ctx.lineWidth = isBeingDragged ? 2.8 : 2;
+          ctx.shadowBlur = isPlaced || fr.status === 'correct' ? 12 : 6;
+          ctx.shadowColor = statusColor;
+          ctx.beginPath();
+          ctx.arc(ax, ay, radius, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.shadowBlur = 0;
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = `bold ${isDragMode ? 12 : 11}px Inter, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(fr.status === 'correct' ? '✓' : `${fr.finger}`, ax, ay + 0.5);
+          ctx.restore();
+        }
+      });
+
+      // 4. Hold-to-confirm progress ring when chord placement is correct
+      const holdProgress = config?.holdProgress || 0;
+      if (evalData.isChordCorrect && holdProgress > 0.02) {
+        const cx = w * 0.5;
+        const cy = h * 0.24;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 24, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#22C55E';
+        ctx.lineWidth = 5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 24, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, holdProgress));
+        ctx.stroke();
+
+        ctx.fillStyle = '#86EFAC';
+        ctx.font = 'bold 11px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`${Math.round(holdProgress * 100)}%`, cx, cy + 0.5);
+        ctx.restore();
+      }
       ctx.restore();
     }
 
@@ -755,36 +1159,6 @@ export function ARView({
             openColor: '#6EE7B7',
           };
         }
-        if (instrumentId === 'classical') {
-          return {
-            glow: '#D9A773',
-            core: '#F8ECD4',
-            soft: 'rgba(217, 167, 115, 0.28)',
-            bodyFillA: 'rgba(148, 88, 42, 0.66)',
-            bodyFillMid: 'rgba(94, 52, 22, 0.76)',
-            bodyFillB: 'rgba(38, 20, 10, 0.85)',
-            sideRim: 'rgba(28, 14, 7, 0.90)',
-            neckFill: 'rgba(22, 14, 10, 0.85)',
-            stringBase: '#F5EFE0',
-            markerFill: '#E09F5A',
-            openColor: '#6EE7B7',
-          };
-        }
-        if (instrumentId === 'bass') {
-          return {
-            glow: '#818CF8',
-            core: '#E0E7FF',
-            soft: 'rgba(129, 140, 248, 0.32)',
-            bodyFillA: 'rgba(49, 46, 129, 0.70)',
-            bodyFillMid: 'rgba(30, 27, 75, 0.80)',
-            bodyFillB: 'rgba(10, 10, 24, 0.88)',
-            sideRim: 'rgba(12, 12, 30, 0.92)',
-            neckFill: 'rgba(20, 18, 30, 0.86)',
-            stringBase: '#CBD5E1',
-            markerFill: '#818CF8',
-            openColor: '#6EE7B7',
-          };
-        }
         // Default Acoustic: Honey-Amber Spruce Sunburst into Deep Espresso
         return {
           glow: '#D4B07A',
@@ -815,15 +1189,15 @@ export function ARView({
       };
     }
 
-    // 1. Studio-Grade 3D-Beveled Luthier Instrument Body (Acoustic, Classical, Electric, Bass)
+    // 1. Studio-Grade 3D-Beveled Luthier Instrument Body (Acoustic & Electric)
     function drawRealisticGuitarBody(ctx, palette, instrumentId = 'acoustic') {
       ctx.save();
       const holo = getHoloAccent(palette, instrumentId);
-      const isElectricOrBass = instrumentId === 'electric' || instrumentId === 'bass';
+      const isElectric = instrumentId === 'electric';
 
       const traceBodyPath = () => {
         ctx.beginPath();
-        if (instrumentId === 'electric') {
+        if (isElectric) {
           // Carved-top Super-Strat / PRS double-cutaway contour
           ctx.moveTo(-76, -30);
           ctx.bezierCurveTo(-102, -62, -138, -88, -114, -102); // Sharp upper horn
@@ -834,30 +1208,6 @@ export function ARView({
           ctx.bezierCurveTo(108, 132, 58, 86, 8, 84);          // Lower waist
           ctx.bezierCurveTo(-36, 82, -70, 104, -94, 90);       // Lower cutaway horn
           ctx.bezierCurveTo(-112, 78, -90, 46, -74, 30);       // Inner cutaway scoop
-          ctx.closePath();
-        } else if (instrumentId === 'bass') {
-          // Modern 4-String Jazz/Precision Bass contour
-          ctx.moveTo(-84, -28);
-          ctx.bezierCurveTo(-118, -62, -158, -86, -132, -104); // Extended bass top horn
-          ctx.bezierCurveTo(-96, -116, -42, -78, 14, -82);
-          ctx.bezierCurveTo(72, -86, 118, -136, 192, -126);
-          ctx.bezierCurveTo(238, -118, 252, -60, 252, 0);
-          ctx.bezierCurveTo(252, 62, 238, 120, 190, 128);
-          ctx.bezierCurveTo(116, 138, 62, 88, 10, 86);
-          ctx.bezierCurveTo(-34, 84, -70, 108, -98, 94);
-          ctx.bezierCurveTo(-116, 82, -92, 48, -76, 28);
-          ctx.closePath();
-        } else if (instrumentId === 'classical') {
-          // Traditional Symmetrical Spanish Concert Classical Body
-          ctx.moveTo(-120, -30);
-          ctx.bezierCurveTo(-120, -92, -80, -114, -26, -102);
-          ctx.bezierCurveTo(12, -94, 28, -72, 58, -78);
-          ctx.bezierCurveTo(106, -88, 142, -134, 196, -126);
-          ctx.bezierCurveTo(236, -120, 248, -66, 248, 0);
-          ctx.bezierCurveTo(248, 66, 236, 120, 196, 126);
-          ctx.bezierCurveTo(142, 134, 106, 88, 58, 78);
-          ctx.bezierCurveTo(28, 72, 12, 94, -26, 102);
-          ctx.bezierCurveTo(-80, 114, -120, 92, -120, 30);
           ctx.closePath();
         } else {
           // Grand Auditorium Acoustic-Electric with Venetian Cutaway (Taylor/Martin silhouette)
@@ -882,7 +1232,7 @@ export function ARView({
 
       // 3D Side-Rim Thickness (gives real acoustic/electric body depth)
       ctx.save();
-      ctx.translate(3, isElectricOrBass ? 6 : 10);
+      ctx.translate(3, isElectric ? 6 : 10);
       traceBodyPath();
       ctx.fillStyle = holo.sideRim;
       ctx.fill();
@@ -891,8 +1241,8 @@ export function ARView({
       ctx.stroke();
       ctx.restore();
 
-      // Chrome Strap End-Pin at tail edge (+ upper horn strap button on Electric/Bass)
-      const tailX = instrumentId === 'bass' ? 252 : instrumentId === 'classical' ? 248 : instrumentId === 'electric' ? 246 : 254;
+      // Chrome Strap End-Pin at tail edge (+ upper horn strap button on Electric)
+      const tailX = isElectric ? 246 : 254;
       ctx.fillStyle = '#E2E8F0';
       ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
       ctx.lineWidth = 1;
@@ -901,11 +1251,9 @@ export function ARView({
       ctx.fill();
       ctx.stroke();
 
-      if (isElectricOrBass) {
-        const hornX = instrumentId === 'bass' ? -144 : -124;
-        const hornY = instrumentId === 'bass' ? -96 : -94;
+      if (isElectric) {
         ctx.beginPath();
-        ctx.arc(hornX, hornY, 3.5, 0, Math.PI * 2);
+        ctx.arc(-124, -94, 3.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       }
@@ -923,7 +1271,7 @@ export function ARView({
       ctx.save();
       ctx.clip();
 
-      if (!isElectricOrBass) {
+      if (!isElectric) {
         // Bookmatched spruce/cedar center seam + fine horizontal wood grain
         ctx.strokeStyle = 'rgba(0, 0, 0, 0.18)';
         ctx.lineWidth = 1;
@@ -962,8 +1310,21 @@ export function ARView({
         }
       } else {
         // Carved-top maple flame / gloss forearm bevel highlight (Electric & Bass)
+        if (instrumentId === 'electric') {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(216, 180, 254, 0.08)';
+          ctx.lineWidth = 4.5;
+          for (let fx = -110; fx <= 235; fx += 14) {
+            ctx.beginPath();
+            ctx.moveTo(fx, -135);
+            ctx.bezierCurveTo(fx + 8, -40, fx - 8, 40, fx + 4, 135);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
         const contourGrad = ctx.createLinearGradient(90, -128, 195, -58);
-        contourGrad.addColorStop(0, 'rgba(255, 255, 255, 0.20)');
+        contourGrad.addColorStop(0, 'rgba(255, 255, 255, 0.24)');
         contourGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
         ctx.fillStyle = contourGrad;
         ctx.beginPath();
@@ -995,6 +1356,30 @@ export function ARView({
           ctx.arc(sx, sy, 1.4, 0, Math.PI * 2);
           ctx.fill();
         });
+
+        // Recessed chrome boat output jack plate on lower-right bout (Electric)
+        if (instrumentId === 'electric') {
+          ctx.save();
+          ctx.translate(198, 66);
+          ctx.rotate(-0.42);
+          const jackGrad = ctx.createLinearGradient(-13, -5, 13, 5);
+          jackGrad.addColorStop(0, '#F8FAFC');
+          jackGrad.addColorStop(0.5, '#94A3B8');
+          jackGrad.addColorStop(1, '#E2E8F0');
+          ctx.fillStyle = jackGrad;
+          ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 14, 5.8, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          // Output jack socket recess
+          ctx.fillStyle = '#09090B';
+          ctx.beginPath();
+          ctx.ellipse(-2, 0, 5.5, 2.8, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
       }
 
       // Studio specular lighting sweep across top plate
@@ -1042,7 +1427,12 @@ export function ARView({
         detectedSign = null,
         isChordIlluminated = false,
         isTargetMatch = false,
+        targetChord = null,
         instrumentId = 'acoustic',
+        isAssessmentActive = false,
+        assessmentHideDots = false,
+        assessmentEval = null,
+        assessmentHoldProgress = 0,
       } = liveState;
       const holo = getHoloAccent(palette, instrumentId);
       const neckJointX = -48;
@@ -1163,7 +1553,7 @@ export function ARView({
       // Active Chord Position Markers (generous 50px string span -> zero overlap!)
       const pulse = isChordIlluminated ? 0.5 + 0.5 * Math.sin(now / 150) : 0;
 
-      if (hasFrettingHand && !chord) {
+      if (!isAssessmentActive && hasFrettingHand && !chord) {
         for (let sIdx = 0; sIdx < stringCount; sIdx++) {
           const strY = -25 + (sIdx / (stringCount - 1 || 1)) * 50;
           ctx.font = 'bold 10px Inter, sans-serif';
@@ -1227,15 +1617,27 @@ export function ARView({
             ctx.fillText('×', nutX - 15, strY);
           } else if (fret > 0 && fret <= totalActiveFrets) {
             const markerX = (fretXPositions[fret - 1] + fretXPositions[fret]) / 2;
-            const dotColor = isTargetMatch ? '#52B788' : holo.markerFill;
+            let dotColor = isTargetMatch ? '#52B788' : holo.markerFill;
+            let assessFingerStatus = null;
+            if (isAssessmentActive && assessmentEval?.fingerResults) {
+              const matchedFinger = assessmentEval.fingerResults.find((f) => f.finger === finger);
+              assessFingerStatus = matchedFinger?.status || null;
+              if (assessFingerStatus === 'correct') {
+                dotColor = '#22C55E'; // Green when fingertip is in the right position
+              } else if (matchedFinger?.placed || assessmentEval?.hasWrongPlacedFinger) {
+                dotColor = '#EF4444'; // Red when fingertip position is wrong
+              } else {
+                dotColor = '#64748B'; // Neutral waiting circle before dragging
+              }
+            }
 
-            if (isChordIlluminated) {
+            if (isChordIlluminated || assessFingerStatus === 'correct') {
               ctx.save();
               ctx.strokeStyle = dotColor;
-              ctx.globalAlpha = 0.35 + pulse * 0.35;
-              ctx.lineWidth = 1.6;
+              ctx.globalAlpha = 0.42 + pulse * 0.35;
+              ctx.lineWidth = assessFingerStatus === 'correct' ? 2.2 : 1.6;
               ctx.beginPath();
-              ctx.arc(markerX, strY, 8.8 + pulse * 1.8, 0, Math.PI * 2);
+              ctx.arc(markerX, strY, 9.2 + pulse * 1.8, 0, Math.PI * 2);
               ctx.stroke();
               ctx.restore();
             }
@@ -1284,7 +1686,28 @@ export function ARView({
       let bannerBorder = 'rgba(201, 169, 120, 0.50)';
       let bannerTextCol = isLightBackdrop ? '#0f172a' : '#EDE0C8';
 
-      if (isChordIlluminated && chord) {
+      if (isAssessmentActive && targetChord) {
+        const acc = assessmentEval?.overallAccuracy ?? 0;
+        const okCount = assessmentEval?.correctCount ?? 0;
+        const totalF = assessmentEval?.totalFingers ?? 0;
+        if (assessmentEval?.isChordCorrect) {
+          const pct = Math.min(100, Math.round(assessmentHoldProgress * 100));
+          bannerText =
+            pct > 5
+              ? `✓ ${targetChord.name.toUpperCase()} • HOLDING (${pct}%)`
+              : `✓ ${targetChord.name.toUpperCase()} • HOLD STEADY OR STRUM!`;
+          bannerBorder = '#22C55E';
+          bannerTextCol = '#86EFAC';
+        } else if (!assessmentEval?.hasHand) {
+          bannerText = `ASSESSMENT: ${targetChord.name.toUpperCase()} • PLACE FRETTING HAND`;
+          bannerBorder = '#F59E0B';
+          bannerTextCol = '#FDE68A';
+        } else {
+          bannerText = `${targetChord.name.toUpperCase()} • ${okCount}/${totalF} FINGERS • ${acc}%${assessmentHideDots ? ' (MEMORY)' : ''}`;
+          bannerBorder = acc >= 60 ? '#F59E0B' : '#EF4444';
+          bannerTextCol = acc >= 60 ? '#FDE68A' : '#FCA5A5';
+        }
+      } else if (isChordIlluminated && chord) {
         const fingerCount = detectedSign?.fingers || 1;
         bannerText = isTargetMatch
           ? `✓ ${chord.name.toUpperCase()} (${fingerCount}F) • TARGET MATCH`
@@ -1321,18 +1744,18 @@ export function ARView({
     // Helper: Exact tuning post coordinates on the headstock so strings fan from Nut (-415) into each post
     function getHeadstockPostCoords(instrumentId = 'acoustic', stringCount = 6) {
       const nutX = -415;
-      if (instrumentId === 'electric' || instrumentId === 'bass') {
-        const pegCount = instrumentId === 'bass' ? 4 : 6;
-        const headLen = instrumentId === 'bass' ? 112 : 102;
+      if (instrumentId === 'electric') {
+        const pegCount = 6;
+        const headLen = 102;
         const posts = [];
         for (let i = 0; i < pegCount; i++) {
           const px = nutX - 24 - (i * (headLen - 30)) / Math.max(1, pegCount - 1);
-          const py = -22 + i * (instrumentId === 'bass' ? 3.2 : 2.1);
+          const py = -22 + i * 2.1;
           posts.push({ x: px, y: py });
         }
         return posts;
       }
-      // 3-on-a-side (Acoustic & Classical): Low E (0), A (1), D (2) go to top 3 posts; G (3), B (4), high e (5) go to bottom 3 posts
+      // 3-on-a-side (Acoustic): Low E (0), A (1), D (2) go to top 3 posts; G (3), B (4), high e (5) go to bottom 3 posts
       return [
         { x: nutX - 30, y: -17 },
         { x: nutX - 56, y: -18.5 },
@@ -1352,15 +1775,15 @@ export function ARView({
 
       const drawHeadShape = () => {
         ctx.beginPath();
-        if (instrumentId === 'electric' || instrumentId === 'bass') {
-          const headLen = instrumentId === 'bass' ? 112 : 102;
+        if (instrumentId === 'electric') {
+          const headLen = 102;
           ctx.moveTo(nutX - 5, -28);
           ctx.quadraticCurveTo(nutX - 22, -38, nutX - 48, -36);
           ctx.lineTo(nutX - headLen, -20);
           ctx.quadraticCurveTo(nutX - headLen - 16, -2, nutX - headLen - 4, 18);
           ctx.quadraticCurveTo(nutX - 66, 30, nutX - 5, 28);
         } else {
-          // Crowned Taylor/Martin 3+3 Acoustic / Classical headstock
+          // Crowned Taylor/Martin 3+3 Acoustic headstock
           ctx.moveTo(nutX - 5, -28);
           ctx.lineTo(nutX - 94, -33);
           ctx.quadraticCurveTo(nutX - 108, -26, nutX - 104, -12);
@@ -1392,25 +1815,23 @@ export function ARView({
       ctx.stroke();
 
       // Bell truss-rod cover next to nut
-      if (instrumentId !== 'classical') {
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.62)';
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.30)';
-        ctx.lineWidth = 0.9;
-        ctx.beginPath();
-        ctx.moveTo(nutX - 7, -6.5);
-        ctx.lineTo(nutX - 21, -4);
-        ctx.lineTo(nutX - 21, 4);
-        ctx.lineTo(nutX - 7, 6.5);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      }
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.62)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.30)';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(nutX - 7, -6.5);
+      ctx.lineTo(nutX - 21, -4);
+      ctx.lineTo(nutX - 21, 4);
+      ctx.lineTo(nutX - 7, 6.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
 
-      if (instrumentId === 'electric' || instrumentId === 'bass') {
-        posts.forEach((pt, i) => {
+      if (instrumentId === 'electric') {
+        posts.forEach((pt) => {
           const btnY = pt.y - 16;
           ctx.strokeStyle = '#9CA3AF';
-          ctx.lineWidth = instrumentId === 'bass' ? 2.4 : 1.8;
+          ctx.lineWidth = 1.8;
           ctx.beginPath();
           ctx.moveTo(pt.x, pt.y - 4);
           ctx.lineTo(pt.x, btnY);
@@ -1418,50 +1839,46 @@ export function ARView({
 
           ctx.fillStyle = '#E5E7EB';
           ctx.beginPath();
-          ctx.ellipse(pt.x, btnY - 1, instrumentId === 'bass' ? 5.8 : 4.4, instrumentId === 'bass' ? 4.4 : 2.8, 0, 0, Math.PI * 2);
+          ctx.ellipse(pt.x, btnY - 1, 4.4, 2.8, 0, 0, Math.PI * 2);
           ctx.fill();
 
           // Chrome tuner post bushing + core
           ctx.fillStyle = '#94A3B8';
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, instrumentId === 'bass' ? 4.2 : 3.4, 0, Math.PI * 2);
+          ctx.arc(pt.x, pt.y, 3.4, 0, Math.PI * 2);
           ctx.fill();
           ctx.fillStyle = '#F8FAFC';
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, instrumentId === 'bass' ? 2.2 : 1.7, 0, Math.PI * 2);
+          ctx.arc(pt.x, pt.y, 1.7, 0, Math.PI * 2);
           ctx.fill();
         });
-      } else {
-        if (instrumentId === 'classical') {
-          // Twin classical open string slots
-          [-13, 13].forEach((sy) => {
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.68)';
-            ctx.strokeStyle = 'rgba(245, 232, 199, 0.32)';
-            ctx.lineWidth = 0.9;
-            ctx.beginPath();
-            ctx.roundRect(nutX - 88, sy - 5.5, 64, 11, 4);
-            ctx.fill();
-            ctx.stroke();
-          });
-        }
 
+        // Chrome butterfly string tree retainer on Electric 6-in-line headstock
+        ctx.fillStyle = '#E2E8F0';
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.8)';
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.roundRect(nutX - 64, 4, 7, 10, 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
         // 3-on-a-side tuning buttons + face bushings
         posts.forEach((pt) => {
           const isBottom = pt.y > 0;
           const btnY = isBottom ? 41 : -41;
-          ctx.strokeStyle = instrumentId === 'classical' ? '#D4A373' : '#9CA3AF';
+          ctx.strokeStyle = '#9CA3AF';
           ctx.lineWidth = 1.8;
           ctx.beginPath();
           ctx.moveTo(pt.x, isBottom ? 31 : -31);
           ctx.lineTo(pt.x, btnY);
           ctx.stroke();
 
-          ctx.fillStyle = instrumentId === 'classical' ? '#F5EFE0' : '#E5E7EB';
+          ctx.fillStyle = '#E5E7EB';
           ctx.beginPath();
           ctx.ellipse(pt.x, btnY, 5.2, 3.2, 0, 0, Math.PI * 2);
           ctx.fill();
 
-          ctx.fillStyle = instrumentId === 'classical' ? '#F5EFE0' : '#94A3B8';
+          ctx.fillStyle = '#94A3B8';
           ctx.beginPath();
           ctx.arc(pt.x, pt.y, 3.5, 0, Math.PI * 2);
           ctx.fill();
@@ -1473,15 +1890,13 @@ export function ARView({
       }
 
       // Engraved "ARmonize" pearl headstock inlay
-      if (instrumentId !== 'classical') {
-        ctx.font = 'italic bold 9px Georgia, serif';
-        ctx.fillStyle = holo.core;
-        ctx.globalAlpha = 0.78;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('ARmonize', nutX - 58, instrumentId === 'electric' || instrumentId === 'bass' ? 8 : 0.5);
-        ctx.globalAlpha = 1;
-      }
+      ctx.font = 'italic bold 9px Georgia, serif';
+      ctx.fillStyle = holo.core;
+      ctx.globalAlpha = 0.78;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('ARmonize', nutX - 58, instrumentId === 'electric' ? 8 : 0.5);
+      ctx.globalAlpha = 1;
 
       ctx.restore();
     }
@@ -1494,7 +1909,8 @@ export function ARView({
       now,
       palette,
       isChordIlluminated = false,
-      instrumentId = 'acoustic'
+      instrumentId = 'acoustic',
+      isLowVision = false
     ) {
       ctx.save();
       const holo = getHoloAccent(palette, instrumentId);
@@ -1507,9 +1923,7 @@ export function ARView({
       const noteLabels = stringCount === 4 ? ['E', 'A', 'D', 'G'] : ['E', 'A', 'D', 'G', 'B', 'e'];
       const instrumentStringPalettes = {
         acoustic: ['#D4AA78', '#CC9F6B', '#C49560', '#BC8D58', '#CBD5E1', '#F1F5F9'],
-        classical: ['#E8D8B8', '#E2D0AE', '#DCC8A4', '#F3EFE6', '#F8F5EE', '#FFFFFF'],
         electric: ['#94A3B8', '#CBD5E1', '#D6DFEA', '#E2E8F0', '#F1F5F9', '#FFFFFF'],
-        bass: ['#94A3B8', '#CBD5E1', '#DCE4EE', '#F1F5F9'],
       };
       const standardColors = instrumentStringPalettes[instrumentId] || instrumentStringPalettes.acoustic;
 
@@ -1535,38 +1949,50 @@ export function ARView({
         const isVibrating = Math.abs(amplitude) > 0.04;
         const strChordState = chord?.strings?.[idx];
         const isMuted = !chord || strChordState?.fret === -1;
-        const stringColor = isStandard
-          ? (standardColors[idx] || holo.stringBase)
-          : (palette.stringColors[idx] || holo.stringBase);
+        const lowVisionColors = ['#FFD600', '#FFFFFF', '#FFD600', '#FFFFFF', '#FFD600', '#FFFFFF'];
+        const stringColor = isLowVision
+          ? (lowVisionColors[idx % lowVisionColors.length])
+          : isStandard
+            ? (standardColors[idx] || holo.stringBase)
+            : (palette.stringColors[idx] || holo.stringBase);
 
-        if (palette.useShapeCues && isMuted) {
-          ctx.setLineDash([4, 4]);
-        } else if (palette.useShapeCues && idx % 2 === 1) {
+        if ((palette.useShapeCues || isLowVision) && isMuted) {
+          ctx.setLineDash(isLowVision ? [6, 6] : [4, 4]);
+        } else if (palette.useShapeCues && !isLowVision && idx % 2 === 1) {
           ctx.setLineDash([14, 3]);
         } else {
           ctx.setLineDash([]);
         }
 
         const bassBoost = stringCount === 4 ? 1.55 : 1;
-        const gauge = (isVibrating ? 2.3 : 1.0 + (stringCount - 1 - idx) * 0.24) * bassBoost;
+        const baseGauge = (isVibrating ? 2.3 : 1.0 + (stringCount - 1 - idx) * 0.24) * bassBoost;
+        const gauge = isLowVision
+          ? (isVibrating ? Math.max(6.2, baseGauge * 2.8) : Math.max(3.6, baseGauge * 2.45))
+          : baseGauge;
 
-        // Subtle dark suspension shadow under each string so it floats physically above the wood
-        if (!isVibrating) {
+        // Subtle dark suspension shadow under each string (or bold black halo in Low Vision Mode)
+        if (!isVibrating || isLowVision) {
           ctx.save();
           ctx.setLineDash([]);
-          ctx.strokeStyle = 'rgba(0, 0, 0, 0.36)';
-          ctx.lineWidth = gauge + 0.5;
+          ctx.strokeStyle = isLowVision ? 'rgba(0, 0, 0, 0.92)' : 'rgba(0, 0, 0, 0.36)';
+          ctx.lineWidth = isLowVision ? gauge + 3.2 : gauge + 0.5;
           ctx.beginPath();
-          ctx.moveTo(startX, baseY + 1.6);
-          ctx.lineTo(endX, baseY + 1.6);
+          ctx.moveTo(startX, isLowVision ? baseY : baseY + 1.6);
+          ctx.lineTo(endX, isLowVision ? baseY : baseY + 1.6);
           ctx.stroke();
           ctx.restore();
         }
 
-        ctx.shadowBlur = isVibrating ? 8 : 0;
-        ctx.shadowColor = isVibrating ? holo.core : 'transparent';
-        ctx.strokeStyle = isVibrating ? '#FFFBEB' : stringColor;
-        ctx.globalAlpha = isVibrating ? 1 : (isMuted && isChordIlluminated ? 0.34 : 0.90);
+        ctx.shadowBlur = isVibrating ? (isLowVision ? 14 : 8) : (isLowVision ? 4 : 0);
+        ctx.shadowColor = isVibrating
+          ? (isLowVision ? '#00FF7F' : holo.core)
+          : (isLowVision ? '#FFD600' : 'transparent');
+        ctx.strokeStyle = isVibrating ? (isLowVision ? '#00FF7F' : '#FFFBEB') : stringColor;
+        ctx.globalAlpha = isVibrating
+          ? 1
+          : isLowVision
+            ? (isMuted && isChordIlluminated ? 0.45 : 1)
+            : (isMuted && isChordIlluminated ? 0.34 : 0.90);
         ctx.lineWidth = gauge;
 
         // If a fret > 0 is pressed, the vibrating standing wave terminates at that fret wire!
@@ -1625,15 +2051,20 @@ export function ARView({
           ctx.restore();
         }
 
-        // String letter cues behind bridge when Color-Blind Shape Cues are active
-        if (palette.useShapeCues) {
+        // String letter cues behind bridge when Color-Blind Shape Cues OR Low Vision Mode are active
+        if (palette.useShapeCues || isLowVision) {
           ctx.setLineDash([]);
           ctx.globalAlpha = 1;
           ctx.shadowBlur = 0;
-          ctx.font = 'bold 8px monospace';
-          ctx.fillStyle = stringColor;
+          ctx.font = isLowVision ? '900 12px monospace' : 'bold 8px monospace';
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
+          if (isLowVision) {
+            ctx.lineWidth = 3.5;
+            ctx.strokeStyle = '#000000';
+            ctx.strokeText(noteLabels[idx] || '', startX + 20, baseY);
+          }
+          ctx.fillStyle = isLowVision ? '#FFD600' : stringColor;
           ctx.fillText(noteLabels[idx] || '', startX + 20, baseY);
         }
       }
@@ -1641,38 +2072,43 @@ export function ARView({
       ctx.restore();
     }
 
-    // 5. Soundhole & Abalone Rosette (Acoustic/Classical) OR Humbucker/Single-Coil Pickups (Electric/Bass)
-    function drawSoundholeOrPickups(ctx, isHandInZone, palette, instrumentId = 'acoustic', stringCount = 6) {
+    // 5. Soundhole & Abalone Rosette (Acoustic) OR Humbucker/Single-Coil Pickups (Electric)
+    function drawSoundholeOrPickups(
+      ctx,
+      isHandInZone,
+      palette,
+      instrumentId = 'acoustic',
+      stringCount = 6,
+      isLowVision = false
+    ) {
       ctx.save();
       const holo = getHoloAccent(palette, instrumentId);
       const activeRing = isHandInZone
         ? (palette.id === 'standard' ? '#6EE7B7' : palette.zoneActiveHex)
         : holo.glow;
 
-      if (instrumentId === 'electric' || instrumentId === 'bass') {
-        const pickupSpecs = instrumentId === 'electric'
-          ? [
-              { x: -24, w: 16, humbucker: false },
-              { x: 24, w: 16, humbucker: false },
-              { x: 74, w: 28, humbucker: true }, // Dual-bobbin bridge humbucker
-            ]
-          : [
-              { x: -12, w: 22, humbucker: false },
-              { x: 58, w: 24, humbucker: true },
-            ];
+      if (instrumentId === 'electric') {
+        const pickupSpecs = [
+          { x: -24, w: 16, humbucker: false },
+          { x: 24, w: 16, humbucker: false },
+          { x: 74, w: 28, humbucker: true }, // Dual-bobbin bridge humbucker
+        ];
         const pickupH = 64;
 
         pickupSpecs.forEach(({ x: px, w: pickupW, humbucker }) => {
           ctx.save();
           ctx.translate(px, 0);
-          // Chrome mounting bezel
+          // Chrome mounting bezel with active electric pickup glow
           ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
-          ctx.strokeStyle = isHandInZone ? activeRing : 'rgba(226, 232, 240, 0.55)';
-          ctx.lineWidth = isHandInZone ? 1.6 : 1.1;
+          ctx.strokeStyle = isHandInZone ? activeRing : 'rgba(226, 232, 240, 0.62)';
+          ctx.lineWidth = isHandInZone ? 1.8 : 1.2;
+          ctx.shadowBlur = isHandInZone ? 12 : 5;
+          ctx.shadowColor = isHandInZone ? activeRing : holo.soft;
           ctx.beginPath();
           ctx.roundRect(-pickupW / 2, -pickupH / 2, pickupW, pickupH, 5);
           ctx.fill();
           ctx.stroke();
+          ctx.shadowBlur = 0;
 
           if (humbucker) {
             ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
@@ -1690,7 +2126,7 @@ export function ARView({
               const py = -25 + (s / (stringCount - 1 || 1)) * 50;
               ctx.fillStyle = '#CBD5E1';
               ctx.beginPath();
-              ctx.arc(cx, py, instrumentId === 'bass' ? 2.5 : 1.8, 0, Math.PI * 2);
+              ctx.arc(cx, py, 1.8, 0, Math.PI * 2);
               ctx.fill();
             }
           });
@@ -1698,23 +2134,19 @@ export function ARView({
         });
 
         // 5-way blade selector switch & knurled dome knobs
-        if (instrumentId === 'electric') {
-          ctx.strokeStyle = 'rgba(15, 23, 42, 0.88)';
-          ctx.lineWidth = 3;
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(98, 46);
-          ctx.lineTo(120, 52);
-          ctx.stroke();
-          ctx.fillStyle = '#F8FAFC';
-          ctx.beginPath();
-          ctx.arc(109, 49, 3.4, 0, Math.PI * 2);
-          ctx.fill();
-        }
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.88)';
+        ctx.lineWidth = 3;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(98, 46);
+        ctx.lineTo(120, 52);
+        ctx.stroke();
+        ctx.fillStyle = '#F8FAFC';
+        ctx.beginPath();
+        ctx.arc(109, 49, 3.4, 0, Math.PI * 2);
+        ctx.fill();
 
-        const knobPositions = instrumentId === 'electric'
-          ? [{ x: 118, y: 72 }, { x: 148, y: 80 }, { x: 178, y: 86 }]
-          : [{ x: 124, y: 72 }, { x: 158, y: 82 }];
+        const knobPositions = [{ x: 118, y: 72 }, { x: 148, y: 80 }, { x: 178, y: 86 }];
         knobPositions.forEach((k) => {
           const kGrad = ctx.createRadialGradient(k.x - 1.5, k.y - 1.5, 1, k.x, k.y, 7);
           kGrad.addColorStop(0, '#F8FAFC');
@@ -1775,18 +2207,12 @@ export function ARView({
         ctx.restore();
 
         const abaloneCol = palette.id === 'standard' ? '#C084FC' : activeRing;
-        const rings = instrumentId === 'classical'
-          ? [
-              { r: radius, w: isHandInZone ? 2.6 : 1.8, alpha: 0.90, blur: isHandInZone ? 8 : 0, dash: [], col: activeRing },
-              { r: radius + 5.5, w: 2.6, alpha: 0.62, blur: 0, dash: [3, 2.5], col: abaloneCol },
-              { r: radius + 10.5, w: 1.2, alpha: 0.40, blur: 0, dash: [], col: holo.core },
-            ]
-          : [
-              { r: radius, w: isHandInZone ? 2.6 : 1.8, alpha: 0.90, blur: isHandInZone ? 9 : 0, dash: [], col: activeRing },
-              { r: radius + 5, w: 2.2, alpha: 0.52, blur: 0, dash: [5, 3], col: abaloneCol }, // Abalone/amethyst purfling ring
-              { r: radius + 9.5, w: 1.1, alpha: 0.45, blur: 0, dash: [], col: holo.core },
-              { r: radius + 13.5, w: 0.8, alpha: 0.25, blur: 0, dash: [], col: activeRing },
-            ];
+        const rings = [
+          { r: radius, w: isHandInZone ? 2.6 : 1.8, alpha: 0.90, blur: isHandInZone ? 9 : 0, dash: [], col: activeRing },
+          { r: radius + 5, w: 2.2, alpha: 0.52, blur: 0, dash: [5, 3], col: abaloneCol }, // Abalone/amethyst purfling ring
+          { r: radius + 9.5, w: 1.1, alpha: 0.45, blur: 0, dash: [], col: holo.core },
+          { r: radius + 13.5, w: 0.8, alpha: 0.25, blur: 0, dash: [], col: activeRing },
+        ];
 
         rings.forEach(({ r, w, alpha, blur, dash, col }) => {
           ctx.save();
@@ -1807,7 +2233,34 @@ export function ARView({
         });
       }
 
-      if (palette.useShapeCues && isHandInZone) {
+      if (isLowVision) {
+        const ringCol = isHandInZone ? '#00FF7F' : '#FFD600';
+        ctx.save();
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 9;
+        ctx.beginPath();
+        ctx.arc(0, 0, 56, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = ringCol;
+        ctx.lineWidth = 5;
+        ctx.shadowBlur = 14;
+        ctx.shadowColor = ringCol;
+        ctx.beginPath();
+        ctx.arc(0, 0, 56, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.shadowBlur = 0;
+        ctx.font = '900 13px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = '#000000';
+        const txt = isHandInZone ? 'STRUM READY ✓' : 'STRUM HERE';
+        ctx.strokeText(txt, 0, 78);
+        ctx.fillStyle = ringCol;
+        ctx.fillText(txt, 0, 78);
+        ctx.restore();
+      } else if (palette.useShapeCues && isHandInZone) {
         ctx.font = 'bold 9px Inter, sans-serif';
         ctx.fillStyle = palette.zoneActiveHex;
         ctx.textAlign = 'center';
@@ -1822,10 +2275,9 @@ export function ARView({
       ctx.save();
       const holo = getHoloAccent(palette, instrumentId);
       const bx = 126;
-      const isElectricOrBass = instrumentId === 'electric' || instrumentId === 'bass';
 
-      if (isElectricOrBass) {
-        // Machined Chrome Tremolo / High-Mass Bass Bridge Plate
+      if (instrumentId === 'electric') {
+        // Machined Chrome Tremolo Bridge Plate
         const plateGrad = ctx.createLinearGradient(bx - 12, -34, bx + 20, 34);
         plateGrad.addColorStop(0, 'rgba(226, 232, 240, 0.85)');
         plateGrad.addColorStop(0.5, 'rgba(100, 116, 139, 0.82)');
@@ -1859,37 +2311,21 @@ export function ARView({
         }
 
         // Chrome Tremolo Whammy Bar sweeping forward on Electric Guitar
-        if (instrumentId === 'electric') {
-          ctx.strokeStyle = '#E2E8F0';
-          ctx.lineWidth = 2.6;
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(bx + 8, 28);
-          ctx.quadraticCurveTo(bx - 6, 48, bx - 54, 44);
-          ctx.stroke();
-
-          ctx.fillStyle = '#F3E8FF';
-          ctx.strokeStyle = '#9333EA';
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.ellipse(bx - 58, 43.5, 6.5, 3.2, -0.1, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-        }
-      } else if (instrumentId === 'classical') {
-        // Wide Traditional Spanish Rosewood Tie-Block Bridge
-        ctx.fillStyle = holo.neckFill;
-        ctx.strokeStyle = holo.glow;
-        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = '#E2E8F0';
+        ctx.lineWidth = 2.6;
+        ctx.lineCap = 'round';
         ctx.beginPath();
-        ctx.roundRect(bx - 10, -46, 24, 92, 3);
-        ctx.fill();
+        ctx.moveTo(bx + 8, 28);
+        ctx.quadraticCurveTo(bx - 6, 48, bx - 54, 44);
         ctx.stroke();
 
-        ctx.fillStyle = holo.core;
-        ctx.fillRect(bx - 5, -30, 3, 60);
-        ctx.fillStyle = 'rgba(245, 233, 211, 0.35)';
-        ctx.fillRect(bx + 3, -30, 6, 60);
+        ctx.fillStyle = '#F3E8FF';
+        ctx.strokeStyle = '#9333EA';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.ellipse(bx - 58, 43.5, 6.5, 3.2, -0.1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
       } else {
         // Sculpted Taylor/Martin Winged Ebony Belly Bridge (flared concave wings + belly contour)
         ctx.fillStyle = 'rgba(18, 11, 9, 0.92)';
@@ -1969,7 +2405,7 @@ export function ARView({
     }
 
     // 8. LEFT FRETTING HAND (Full translucent 21-point skeleton + glowing extended fingers + numbered tips)
-    function drawFrettingHand(ctx, w, h, hand, now, palette, showFullSkeleton = false) {
+    function drawFrettingHand(ctx, w, h, hand, now, palette, showFullSkeleton = false, isLowVision = false) {
       ctx.save();
       const lm = getRawLandmarks(hand);
       if (!lm || lm.length < 21) {
@@ -1995,11 +2431,13 @@ export function ARView({
         const fKey = boneFingerKey(end);
         const isLit = fKey ? Boolean(ext[fKey]) : false;
 
-        ctx.strokeStyle = isLit
-          ? (palette.id === 'standard' ? '#6EE7B7' : palette.openHex)
-          : (palette.id === 'standard' ? 'rgba(237, 224, 200, 0.55)' : palette.secondaryHex);
-        ctx.globalAlpha = isLit ? 0.88 : (showFullSkeleton ? 0.60 : 0.38);
-        ctx.lineWidth = isLit ? 2.4 : (showFullSkeleton ? 1.8 : 1.4);
+        ctx.strokeStyle = isLowVision
+          ? (isLit ? '#00FF7F' : '#FFD600')
+          : isLit
+            ? (palette.id === 'standard' ? '#6EE7B7' : palette.openHex)
+            : (palette.id === 'standard' ? 'rgba(237, 224, 200, 0.55)' : palette.secondaryHex);
+        ctx.globalAlpha = isLowVision ? (isLit ? 1 : 0.85) : (isLit ? 0.88 : (showFullSkeleton ? 0.60 : 0.38));
+        ctx.lineWidth = isLowVision ? (isLit ? 5 : 3.5) : (isLit ? 2.4 : (showFullSkeleton ? 1.8 : 1.4));
 
         ctx.beginPath();
         ctx.moveTo(p1.x * w, p1.y * h);
@@ -2034,12 +2472,12 @@ export function ARView({
         const px = pt.x * w;
         const py = pt.y * h;
         const isLit = Boolean(ext[key]);
-        const r = isLit || showFullSkeleton ? 8 : 6.2;
+        const r = isLowVision ? (isLit ? 14 : 11.5) : (isLit || showFullSkeleton ? 8 : 6.2);
 
-        ctx.globalAlpha = isLit ? 0.98 : (showFullSkeleton ? 0.85 : 0.62);
-        ctx.fillStyle = color;
-        ctx.lineWidth = isLit ? 1.8 : 1.2;
-        ctx.strokeStyle = palette.id === 'high-contrast' ? '#000000' : '#FFFFFF';
+        ctx.globalAlpha = isLowVision ? 1 : (isLit ? 0.98 : (showFullSkeleton ? 0.85 : 0.62));
+        ctx.fillStyle = isLowVision ? (isLit ? '#00FF7F' : '#FFD600') : color;
+        ctx.lineWidth = isLowVision ? 3.2 : (isLit ? 1.8 : 1.2);
+        ctx.strokeStyle = isLowVision || palette.id === 'high-contrast' ? '#000000' : '#FFFFFF';
 
         ctx.beginPath();
         if (palette.useShapeCues && shape === 'square') {
@@ -2062,7 +2500,7 @@ export function ARView({
         ctx.stroke();
 
         ctx.globalAlpha = 1;
-        ctx.font = 'bold 9px Inter, sans-serif';
+        ctx.font = isLowVision ? '900 14px Inter, sans-serif' : 'bold 9px Inter, sans-serif';
         ctx.fillStyle = '#000000';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -2073,7 +2511,7 @@ export function ARView({
     }
 
     // 9. RIGHT STRUMMING HAND (Full translucent 21-point skeleton + Guitar Pick & Motion Trail)
-    function drawStrummingHand(ctx, w, h, hand, now, palette, showFullSkeleton = false) {
+    function drawStrummingHand(ctx, w, h, hand, now, palette, showFullSkeleton = false, isLowVision = false) {
       ctx.save();
       const lm = getRawLandmarks(hand);
       if (!lm || lm.length < 21) {
@@ -2082,14 +2520,16 @@ export function ARView({
       }
 
       const isZ = hand.isInZone;
-      const activeColor = isZ
-        ? (palette.id === 'standard' ? '#6EE7B7' : palette.primaryHex)
-        : 'rgba(255, 255, 255, 0.55)';
+      const activeColor = isLowVision
+        ? (isZ ? '#00FF7F' : '#FFD600')
+        : isZ
+          ? (palette.id === 'standard' ? '#6EE7B7' : palette.primaryHex)
+          : 'rgba(255, 255, 255, 0.55)';
 
       // Full 21-point strumming hand skeleton (always visible cleanly)
       ctx.strokeStyle = activeColor;
-      ctx.globalAlpha = isZ ? 0.78 : (showFullSkeleton ? 0.55 : 0.36);
-      ctx.lineWidth = isZ ? 2.1 : 1.4;
+      ctx.globalAlpha = isLowVision ? 0.95 : (isZ ? 0.78 : (showFullSkeleton ? 0.55 : 0.36));
+      ctx.lineWidth = isLowVision ? (isZ ? 5 : 3.8) : (isZ ? 2.1 : 1.4);
       ctx.lineCap = 'round';
 
       HAND_CONNECTIONS.forEach(([start, end]) => {
@@ -2138,19 +2578,20 @@ export function ARView({
         ctx.globalAlpha = 1;
       }
 
-      // Compact realistic guitar pick held between thumb & index
+      // Compact realistic guitar pick held between thumb & index (enlarged in Low Vision Mode)
       ctx.save();
       ctx.translate(pickX, pickY);
-      ctx.globalAlpha = isZ ? 0.92 : 0.6;
-      ctx.fillStyle = isZ ? palette.primaryHex : '#E5E7EB';
+      if (isLowVision) ctx.scale(1.8, 1.8);
+      ctx.globalAlpha = isLowVision ? 1 : (isZ ? 0.92 : 0.6);
+      ctx.fillStyle = isLowVision ? (isZ ? '#00FF7F' : '#FFD600') : (isZ ? palette.primaryHex : '#E5E7EB');
       ctx.beginPath();
       ctx.moveTo(0, 10);
       ctx.lineTo(7, -7);
       ctx.quadraticCurveTo(0, -10, -7, -7);
       ctx.closePath();
       ctx.fill();
-      ctx.strokeStyle = palette.id === 'high-contrast' && isZ ? '#000000' : '#FFFFFF';
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = isLowVision || (palette.id === 'high-contrast' && isZ) ? '#000000' : '#FFFFFF';
+      ctx.lineWidth = isLowVision ? 2.2 : 1.2;
       ctx.stroke();
       ctx.restore();
 
@@ -2242,14 +2683,56 @@ export function ARView({
       ctx.restore();
     }
 
+    // 11b. Subtle Animated Frame Brackets for Body-to-Guitar Distance Alignment
+    function drawDistanceFitCue(ctx, w, h, distanceStatus, now) {
+      ctx.save();
+      const isTooClose = distanceStatus === 'too_close';
+      const pulse = (Math.sin(now / 260) + 1) * 0.5; // 0..1
+      const insetX = Math.max(24, w * 0.14);
+      const insetY = Math.max(124, h * 0.24);
+      const boxW = w - insetX * 2;
+      const boxH = Math.max(120, h - insetY - Math.max(96, h * 0.18));
+      const cornerLen = Math.min(28, w * 0.045);
+      // Inward animation when too close (step back), outward when too far (move closer)
+      const shift = isTooClose ? pulse * 10 : -pulse * 10;
+
+      ctx.strokeStyle = isTooClose
+        ? `rgba(56, 189, 248, ${0.42 + pulse * 0.35})`
+        : `rgba(251, 191, 36, ${0.42 + pulse * 0.35})`;
+      ctx.lineWidth = 2.5;
+      ctx.lineCap = 'round';
+
+      const x1 = insetX + shift;
+      const y1 = insetY + shift * 0.6;
+      const x2 = insetX + boxW - shift;
+      const y2 = insetY + boxH - shift * 0.6;
+
+      // Four subtle corner brackets framing the ideal guitar-body zone
+      const corners = [
+        [x1, y1, 1, 1],
+        [x2, y1, -1, 1],
+        [x1, y2, 1, -1],
+        [x2, y2, -1, -1],
+      ];
+      corners.forEach(([cx, cy, dx, dy]) => {
+        ctx.beginPath();
+        ctx.moveTo(cx, cy + dy * cornerLen);
+        ctx.lineTo(cx, cy);
+        ctx.lineTo(cx + dx * cornerLen, cy);
+        ctx.stroke();
+      });
+
+      ctx.restore();
+    }
+
     // 12. Debug Diagnostics
-    function drawDebugOverlay(ctx, w, h, hand, pose, mpDelegate, palette) {
+    function drawDebugOverlay(ctx, w, h, hand, pose, mpDelegate, palette, curGuidance = null) {
       ctx.save();
       ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
       ctx.strokeStyle = palette.primaryHex;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.roundRect(14, 14, 256, 162, 8);
+      ctx.roundRect(14, 14, 272, 202, 8);
       ctx.fill();
       ctx.stroke();
 
@@ -2267,6 +2750,16 @@ export function ARView({
       ctx.fillText(`Hands Detected: ${hand?.handsCount || 0}`, 24, 134);
       ctx.fillText(`Vision Mode: ${palette.shortLabel}`, 24, 154);
 
+      const luma = curGuidance?.brightness ?? '--';
+      const lightLbl = curGuidance?.lightingStatus || 'good';
+      ctx.fillStyle = lightLbl === 'too_dark' ? '#FB7185' : lightLbl === 'low_light' ? '#FBBF24' : '#34D399';
+      ctx.fillText(`Light: ${luma} (${lightLbl})`, 24, 174);
+
+      const fitTxt = curGuidance?.fitRatio != null ? `${curGuidance.fitRatio.toFixed(2)}x` : '--';
+      const distLbl = curGuidance?.distanceStatus || 'unknown';
+      ctx.fillStyle = distLbl === 'aligned' ? '#34D399' : distLbl === 'unknown' ? '#A1A1AA' : '#38BDF8';
+      ctx.fillText(`Body Fit: ${fitTxt} (${distLbl}/${curGuidance?.source || 'none'})`, 24, 194);
+
       ctx.restore();
     }
 
@@ -2278,8 +2771,55 @@ export function ARView({
     };
   }, [videoRef, canvasRef]);
 
-  // Pointer drag to strum
+  // Helper: convert pointer clientX/Y into guitar local coordinates (lx, ly)
+  const pointerToGuitarLocal = (clientX, clientY) => {
+    const container = containerRef.current;
+    if (!container) return null;
+    const rect = container.getBoundingClientRect();
+    const { width, height, visX, visY, displayScale } = viewportRef.current;
+    if (!width || !height || !displayScale) return null;
+    const elemX = clientX - rect.left;
+    const elemY = clientY - rect.top;
+    const px = visX + elemX / displayScale;
+    const py = visY + elemY / displayScale;
+    const normX = px / width;
+    const normY = py / height;
+    return screenToGuitarLocal(normX, normY, poseRef.current, width, height);
+  };
+
+  // Pointer drag to position fingertips (in Assessment Mode) OR drag to strum
   const handlePointerDown = (e) => {
+    const { assessmentConfig: curAssessCfg } = latestPropsRef.current;
+    if (curAssessCfg?.isActive) {
+      const localPt = pointerToGuitarLocal(e.clientX, e.clientY);
+      const entries = Object.values(draggedFingersRef.current || {});
+      if (localPt && entries.length > 0) {
+        let bestFinger = null;
+        let bestDist = 30; // Generous grab radius in guitar local units
+        for (const entry of entries) {
+          const dist = Math.hypot(localPt.x - entry.lx, localPt.y - entry.ly);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestFinger = entry.finger;
+          }
+        }
+        if (bestFinger !== null) {
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+          activeDragFingerRef.current = { finger: bestFinger, pointerId: e.pointerId };
+          draggedFingersRef.current = {
+            ...draggedFingersRef.current,
+            [bestFinger]: {
+              finger: bestFinger,
+              lx: localPt.x,
+              ly: localPt.y,
+              placed: true,
+            },
+          };
+          return;
+        }
+      }
+    }
+
     pointerDragRef.current = {
       isDown: true,
       lastY: e.clientY,
@@ -2288,6 +2828,23 @@ export function ARView({
   };
 
   const handlePointerMove = (e) => {
+    if (activeDragFingerRef.current) {
+      const localPt = pointerToGuitarLocal(e.clientX, e.clientY);
+      if (localPt) {
+        const { finger } = activeDragFingerRef.current;
+        draggedFingersRef.current = {
+          ...draggedFingersRef.current,
+          [finger]: {
+            finger,
+            lx: localPt.x,
+            ly: localPt.y,
+            placed: true,
+          },
+        };
+      }
+      return;
+    }
+
     if (!pointerDragRef.current.isDown) return;
     const dy = e.clientY - pointerDragRef.current.lastY;
 
@@ -2299,6 +2856,41 @@ export function ARView({
   };
 
   const handlePointerUp = (e) => {
+    if (activeDragFingerRef.current) {
+      const { finger, pointerId } = activeDragFingerRef.current;
+      e.currentTarget.releasePointerCapture?.(pointerId);
+      activeDragFingerRef.current = null;
+
+      const {
+        activeChord: curActiveChord,
+        instrument: curInstrument,
+        handData: propHandData,
+        handDataRef: curHandDataRef,
+        onAssessmentEval: curOnEval,
+        onAssessmentFingerDrop: curOnFingerDrop,
+      } = latestPropsRef.current;
+
+      if (curActiveChord) {
+        const { width, height } = viewportRef.current;
+        const curHandData = curHandDataRef?.current ?? propHandData;
+        const evalData = evaluateChordPlacement(
+          curActiveChord,
+          curHandData?.frettingHand || null,
+          poseRef.current,
+          width,
+          height,
+          curInstrument?.stringCount || 6,
+          draggedFingersRef.current
+        );
+        if (curOnEval) curOnEval(evalData);
+        if (curOnFingerDrop) {
+          const fingerResult = evalData.fingerResults?.find((f) => f.finger === finger) || null;
+          curOnFingerDrop({ finger, fingerResult, evalData });
+        }
+      }
+      return;
+    }
+
     if (pointerDragRef.current.isDown) {
       const totalDy = e.clientY - pointerDragRef.current.startY;
       if (Math.abs(totalDy) <= 15) {
@@ -2310,10 +2902,12 @@ export function ARView({
 
   return (
     <div
+      ref={containerRef}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      className={`relative w-full h-full overflow-hidden select-none cursor-pointer transition-colors duration-300 ${
+      onPointerCancel={handlePointerUp}
+      className={`relative w-full h-full overflow-hidden select-none touch-none cursor-pointer transition-colors duration-300 ${
         theme === 'light' ? 'bg-slate-100' : 'bg-black'
       }`}
     >
@@ -2324,10 +2918,59 @@ export function ARView({
         muted
         className="ar-mirror absolute inset-0 w-full h-full object-cover pointer-events-none"
       />
+      {/* Low Vision Mode: Matte Camera Background Dimmer (eliminates visual clutter behind AR guitar) */}
+      {lowVisionMode && (
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 pointer-events-none bg-black transition-opacity duration-300"
+          style={{ opacity: lowVisionDimmer }}
+        />
+      )}
       <canvas
         ref={canvasRef}
         className="ar-mirror absolute inset-0 w-full h-full object-cover pointer-events-none"
       />
+
+      {/* Low Vision Mode: Giant High-Contrast Chord & Hand-Ready Banner (WCAG AAA + Screen Reader Live Region) */}
+      {lowVisionMode && activeChord && (
+        <div
+          role="status"
+          aria-live="polite"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="pointer-events-none absolute top-[11.5rem] sm:top-[10.5rem] md:top-[5.25rem] left-2 sm:left-4 z-20 flex items-center gap-3.5 px-4 py-2.5 rounded-2xl bg-black border-[3px] border-[#FFD600] shadow-[0_0_0_2px_#000000,0_12px_32px_rgba(0,0,0,0.95)] max-w-[calc(100vw-1rem)]"
+        >
+          <div className="flex items-center justify-center min-w-[4.25rem] h-16 px-3 rounded-xl bg-[#FFD600] text-black font-black text-4xl sm:text-5xl leading-none tracking-tight">
+            {activeChord.id}
+          </div>
+          <div className="flex flex-col min-w-0">
+            <span className="text-xs font-mono font-extrabold uppercase tracking-widest text-[#FFD600]">
+              ACTIVE CHORD
+            </span>
+            <span className="text-xl sm:text-2xl font-black text-white leading-tight truncate">
+              {activeChord.name}
+            </span>
+            <span
+              className={`mt-1 inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wider ${
+                handData?.strummingHand?.isInZone
+                  ? 'text-[#00FF7F]'
+                  : 'text-[#FFD600]'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`w-2.5 h-2.5 rounded-full ${
+                  handData?.strummingHand?.isInZone ? 'bg-[#00FF7F]' : 'bg-[#FFD600]'
+                }`}
+              />
+              {handData?.strummingHand?.isInZone
+                ? 'STRUM READY'
+                : handData?.handsCount > 0
+                  ? 'MOVE HAND TO BOX'
+                  : 'TAP STRUM OR RAISE HAND'}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Google MediaPipe Engine Status Pill (Top Left, hidden when full debug overlay is open) */}
       {!debugMode && isCameraOn && stream && (
@@ -2373,6 +3016,172 @@ export function ARView({
           )}
         </div>
       )}
+
+      {/* AR Environment & Body-to-Guitar Alignment Guidance HUD */}
+      {hasActiveCameraStream && (() => {
+        const isTooDark = guidance.lightingStatus === 'too_dark';
+        const isLowLight = guidance.lightingStatus === 'low_light';
+        const isTooClose = guidance.distanceStatus === 'too_close';
+        const isTooFar = guidance.distanceStatus === 'too_far';
+        const isJustAligned = guidance.justAligned && !isTooDark;
+
+        if (!isTooDark && !isLowLight && !isTooClose && !isTooFar && !isJustAligned) {
+          return null;
+        }
+
+        const fitPercent =
+          guidance.fitRatio != null
+            ? Math.max(6, Math.min(94, ((guidance.fitRatio - 0.45) / 1.1) * 100))
+            : 50;
+
+        const isLightTheme = theme === 'light';
+
+        return (
+          <div
+            role="status"
+            aria-live="assertive"
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`pointer-events-none absolute ${
+              lowVisionMode ? 'top-[17.5rem] md:top-[11.25rem]' : 'top-[10rem] md:top-[7.25rem]'
+            } left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 max-w-[92vw] sm:max-w-md px-2`}
+          >
+            {/* Priority 1: Too Dark Warning */}
+            {isTooDark && (
+              <div
+                className={`flex items-center gap-2 px-3 py-1.5 rounded-2xl border backdrop-blur-md shadow-xl transition-all ${
+                  lowVisionMode
+                    ? 'bg-black border-[3px] border-[#FFD600] text-white px-4 py-3'
+                    : isLightTheme
+                      ? 'bg-rose-50/95 border-rose-400/70 text-rose-950'
+                      : 'bg-rose-950/85 border-rose-400/55 text-rose-100'
+                }`}
+              >
+                <div className="flex items-center justify-center w-7 h-7 rounded-xl bg-amber-400/20 border border-amber-400/50 text-amber-400 shrink-0">
+                  <Sun className="w-4 h-4 animate-pulse" />
+                </div>
+                <div className="flex flex-col leading-tight">
+                  <span className={lowVisionMode ? 'text-base font-black text-[#FFD600]' : 'text-xs font-bold tracking-wide'}>
+                    Too Dark — Move to a Brighter Area
+                  </span>
+                  <span
+                    className={
+                      lowVisionMode
+                        ? 'text-xs font-bold text-white'
+                        : `text-[10px] ${isLightTheme ? 'text-rose-700' : 'text-rose-200/80'}`
+                    }
+                  >
+                    Go toward a light source so the camera can track your body &amp; hands
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Priority 2: Body-to-Guitar Distance Guidance (Step Back / Move Closer) */}
+            {(isTooClose || isTooFar) && (
+              <div
+                className={`flex flex-col gap-1 px-3 py-1.5 rounded-2xl border backdrop-blur-md shadow-xl transition-all w-full max-w-[340px] ${
+                  lowVisionMode
+                    ? 'bg-black border-[3px] border-[#FFD600] text-white px-4 py-3'
+                    : isTooClose
+                      ? isLightTheme
+                        ? 'bg-sky-50/95 border-sky-400/70 text-sky-950'
+                        : 'bg-sky-950/85 border-sky-400/55 text-sky-100'
+                      : isLightTheme
+                        ? 'bg-amber-50/95 border-amber-400/70 text-amber-950'
+                        : 'bg-amber-950/85 border-amber-400/55 text-amber-100'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <div
+                    className={`flex items-center justify-center w-7 h-7 rounded-xl border shrink-0 ${
+                      lowVisionMode
+                        ? 'bg-[#FFD600] border-black text-black'
+                        : isTooClose
+                          ? 'bg-sky-400/20 border-sky-400/50 text-sky-300'
+                          : 'bg-amber-400/20 border-amber-400/50 text-amber-300'
+                    }`}
+                  >
+                    {isTooClose ? (
+                      <ZoomOut className="w-3.5 h-3.5 animate-pulse" />
+                    ) : (
+                      <ZoomIn className="w-3.5 h-3.5 animate-pulse" />
+                    )}
+                  </div>
+                  <div className="flex flex-col leading-tight">
+                    <span className={lowVisionMode ? 'text-base font-black text-[#FFD600]' : 'text-xs font-bold tracking-wide'}>
+                      {isTooClose ? 'Step Back (Umatras)' : 'Move Closer (Umabante)'}
+                    </span>
+                    <span
+                      className={
+                        lowVisionMode
+                          ? 'text-xs font-bold text-white'
+                          : `text-[10px] ${
+                              isTooClose
+                                ? isLightTheme
+                                  ? 'text-sky-700'
+                                  : 'text-sky-200/80'
+                                : isLightTheme
+                                  ? 'text-amber-800'
+                                  : 'text-amber-200/80'
+                            }`
+                      }
+                    >
+                      {isTooClose
+                        ? 'Move slightly back so your body fits the AR guitar'
+                        : 'Move closer so your body lines up with the AR guitar'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Live Fit Distance Meter */}
+                <div className="flex items-center gap-2 pt-0.5">
+                  <span className="text-[9px] font-mono uppercase opacity-75">Far</span>
+                  <div className="relative flex-1 h-1.5 rounded-full bg-white/15 overflow-hidden">
+                    {/* Ideal center sweet-spot band */}
+                    <div className="absolute inset-y-0 left-[26%] right-[26%] bg-emerald-400/45 rounded-full" />
+                    {/* Live body position marker */}
+                    <div
+                      className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full border border-white shadow transition-all duration-200 ${
+                        isTooClose ? 'bg-sky-400' : 'bg-amber-400'
+                      }`}
+                      style={{ left: `${fitPercent}%` }}
+                    />
+                  </div>
+                  <span className="text-[9px] font-mono uppercase opacity-75">Close</span>
+                </div>
+              </div>
+            )}
+
+            {/* Priority 3: Mild Low Light Advisory (when not already too_dark) */}
+            {!isTooDark && isLowLight && (
+              <div
+                className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border backdrop-blur-md shadow-lg text-[11px] font-medium ${
+                  isLightTheme
+                    ? 'bg-amber-50/90 border-amber-400/60 text-amber-900'
+                    : 'bg-amber-950/80 border-amber-400/45 text-amber-200'
+                }`}
+              >
+                <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>Dim lighting — move closer to a light source for better tracking</span>
+              </div>
+            )}
+
+            {/* Brief Confirmation when user aligns into the sweet spot */}
+            {isJustAligned && !isTooClose && !isTooFar && (
+              <div
+                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-full border backdrop-blur-md shadow-lg text-xs font-bold ${
+                  isLightTheme
+                    ? 'bg-emerald-50/95 border-emerald-400/70 text-emerald-900'
+                    : 'bg-emerald-950/85 border-emerald-400/55 text-emerald-200'
+                }`}
+              >
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>Perfect Distance — Body Aligned with Guitar</span>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Camera Status Overlay (only shown when camera isn't streaming) */}
       {(cameraLoading || cameraError || !isCameraOn || !stream) && (

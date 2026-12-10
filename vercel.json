@@ -9,7 +9,7 @@
       "headers": [
         {
           "key": "Permissions-Policy",
-          "value": "camera=(self), microphone=()"
+          "value": "camera=(self), microphone=(self)"
         }
       ]
     },
@@ -47,7 +47,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!assets/|mediapipe/|samples/|images/|icons/|sw\\.js|workbox-.*|manifest\\.webmanifest).*)",
+      "source": "/((?!api/|assets/|mediapipe/|samples/|images/|icons/|sw\\.js|workbox-.*|manifest\\.webmanifest).*)",
       "destination": "/index.html"
     }
   ]
