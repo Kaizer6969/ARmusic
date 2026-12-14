@@ -24,6 +24,7 @@ import LessonsPanel from './components/LessonsPanel';
 import LandingPage from './components/LandingPage';
 import AssessmentPanel from './components/AssessmentPanel';
 import InstallPWABanner from './mobile/InstallPWABanner';
+import { detectMobileEnvironment } from './mobile/useMobileRuntime';
 
 import chords, { getChordById } from './data/chords';
 import lessons from './data/lessons';
@@ -824,6 +825,7 @@ export default function App() {
     videoRef,
     {
       enabled: isCameraOn && viewMode === 'simulator',
+      stream,
       onStrum: handleHandStrum,
       stringPositions,
       strumZone,
@@ -1147,16 +1149,54 @@ export default function App() {
     handleToggleLowVision,
   ]);
 
-  const handleLaunchSimulator = useCallback(async () => {
-    await initAudio();
-    setShowWelcome(false);
-    setViewMode('simulator');
-    startStream(activeCameraId);
-    if (!skillLevel) {
-      setSkillOnboardingMode('question');
-      setShowSkillOnboarding(true);
-    }
-  }, [initAudio, startStream, activeCameraId, skillLevel]);
+  const [isMobileView, setIsMobileView] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return detectMobileEnvironment().isMobile || window.innerWidth < 768;
+  });
+
+  useEffect(() => {
+    const syncMobileView = () => {
+      setIsMobileView(detectMobileEnvironment().isMobile || window.innerWidth < 768);
+    };
+    window.addEventListener('resize', syncMobileView);
+    window.addEventListener('orientationchange', syncMobileView);
+    return () => {
+      window.removeEventListener('resize', syncMobileView);
+      window.removeEventListener('orientationchange', syncMobileView);
+    };
+  }, []);
+
+  const handleLaunchSimulator = useCallback(
+    async (options = {}) => {
+      const targetChordId =
+        options && typeof options === 'object' && typeof options.chordId === 'string'
+          ? options.chordId
+          : null;
+      const targetInstrumentId =
+        options &&
+          typeof options === 'object' &&
+          (options.instrumentId === 'acoustic' || options.instrumentId === 'electric')
+          ? options.instrumentId
+          : null;
+      const skipOnboarding = Boolean(options && typeof options === 'object' && options.skipOnboarding);
+
+      await initAudio();
+      if (targetChordId && getChordById(targetChordId)) {
+        setActiveChordId(targetChordId);
+      }
+      if (targetInstrumentId && targetInstrumentId !== instrumentId) {
+        await handleInstrumentChange(targetInstrumentId);
+      }
+      setShowWelcome(false);
+      setViewMode('simulator');
+      startStream(activeCameraId);
+      if (!skillLevel && !skipOnboarding) {
+        setSkillOnboardingMode('question');
+        setShowSkillOnboarding(true);
+      }
+    },
+    [initAudio, instrumentId, handleInstrumentChange, startStream, activeCameraId, skillLevel]
+  );
 
   const handleReturnHome = useCallback(() => {
     setIsPlaying(false);
@@ -1164,38 +1204,43 @@ export default function App() {
     setViewMode('landing');
   }, [stopStream]);
 
-  // ── 0. Render Webpage / Landing Page ───────────────────────────────────────
+  // ── 0. Render Webpage / Landing Page (Desktop) or Native-Feeling Mobile Studio (iPhone/Mobile) ─
   if (viewMode === 'landing') {
     return (
       <>
-        <LandingPage
-          onLaunchSimulator={handleLaunchSimulator}
-          onDirectStrum={async (dir, vel, chordId) => {
-            await initAudio();
-            if (chordId === 'MUTED') {
-              playMutedStrum(dir || 'down', vel || 0.8);
-            } else {
-              handleDirectStrum(dir, vel, chordId);
-            }
-          }}
-          chords={chords}
-          activeChordId={activeChordId}
-          onSelectChord={handleSelectChord}
-          activeInstrument={instrumentId}
-          theme={theme}
-          onThemeToggle={handleToggleTheme}
-          colorBlindMode={colorBlindMode}
-          onColorBlindCycle={handleCycleColorBlindMode}
-          onColorBlindSelect={handleColorBlindModeChange}
-          lowVisionMode={lowVisionMode}
-          onLowVisionToggle={handleToggleLowVision}
-        />
+        {!isMobileView && (
+          <LandingPage
+            onLaunchSimulator={handleLaunchSimulator}
+            onDirectStrum={async (dir, vel, chordId) => {
+              await initAudio();
+              if (chordId === 'MUTED') {
+                playMutedStrum(dir || 'down', vel || 0.8);
+              } else {
+                handleDirectStrum(dir, vel, chordId);
+              }
+            }}
+            chords={chords}
+            activeChordId={activeChordId}
+            onSelectChord={handleSelectChord}
+            activeInstrument={instrumentId}
+            theme={theme}
+            onThemeToggle={handleToggleTheme}
+            colorBlindMode={colorBlindMode}
+            onColorBlindCycle={handleCycleColorBlindMode}
+            onColorBlindSelect={handleColorBlindModeChange}
+            lowVisionMode={lowVisionMode}
+            onLowVisionToggle={handleToggleLowVision}
+          />
+        )}
         <InstallPWABanner
           showInstallBanner={showInstallBanner}
           canInstallNatively={canInstallNatively}
           isIOS={isIOS}
           onInstall={promptInstall}
           onDismiss={dismissPrompt}
+          onLaunchSimulator={handleLaunchSimulator}
+          onThemeToggle={handleToggleTheme}
+          onColorBlindCycle={handleCycleColorBlindMode}
           inSimulator={false}
         />
       </>
@@ -1204,9 +1249,8 @@ export default function App() {
 
   return (
     <div
-      className={`relative w-screen h-[100dvh] overflow-hidden font-sans select-none transition-colors duration-300 ${
-        theme === 'light' ? 'bg-slate-100 text-slate-900' : 'bg-black text-white'
-      }`}
+      className={`relative w-screen h-[100dvh] overflow-hidden font-sans select-none transition-colors duration-300 ${theme === 'light' ? 'bg-slate-100 text-slate-900' : 'bg-black text-white'
+        }`}
     >
       {/* Screen Reader Skip Link & Global ARIA Live Announcers (NVDA / VoiceOver / TalkBack) */}
       <a
@@ -1255,10 +1299,10 @@ export default function App() {
           assessmentConfig={
             isInteractiveAssessmentView
               ? {
-                  isActive: true,
-                  hideDots: false,
-                  holdProgress: 0,
-                }
+                isActive: true,
+                hideDots: false,
+                holdProgress: 0,
+              }
               : null
           }
           onAssessmentEval={handleAssessmentEval}
@@ -1297,11 +1341,10 @@ export default function App() {
             <div
               role="group"
               aria-label="AR Guitar Instrument"
-              className={`glass-panel inline-flex items-center gap-1 p-1 border shadow-xl ${
-                theme === 'light'
-                  ? 'border-slate-900/15 bg-white/85'
-                  : 'border-white/15 bg-black/65'
-              }`}
+              className={`glass-panel inline-flex items-center gap-1 p-1 border shadow-xl ${theme === 'light'
+                ? 'border-slate-900/15 bg-white/85'
+                : 'border-white/15 bg-black/65'
+                }`}
             >
               {[
                 { id: 'acoustic', label: 'Acoustic', Icon: Guitar },
@@ -1316,20 +1359,18 @@ export default function App() {
                     aria-pressed={isSelected}
                     title={`Switch AR guitar to ${INSTRUMENTS[id]?.name || label}`}
                     onClick={() => handleInstrumentChange(id)}
-                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold tracking-wide transition-all duration-200 ${
-                      isSelected
-                        ? isElectric
-                          ? 'bg-purple-600 text-white shadow-md shadow-purple-500/40 ring-1 ring-purple-300/60'
-                          : 'bg-crimson text-on-accent shadow-md shadow-crimson/40'
-                        : theme === 'light'
-                          ? 'text-slate-700 hover:text-slate-950 hover:bg-slate-900/10'
-                          : 'text-zinc-300 hover:text-white hover:bg-white/10'
-                    }`}
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold tracking-wide transition-all duration-200 ${isSelected
+                      ? isElectric
+                        ? 'bg-purple-600 text-white shadow-md shadow-purple-500/40 ring-1 ring-purple-300/60'
+                        : 'bg-crimson text-on-accent shadow-md shadow-crimson/40'
+                      : theme === 'light'
+                        ? 'text-slate-700 hover:text-slate-950 hover:bg-slate-900/10'
+                        : 'text-zinc-300 hover:text-white hover:bg-white/10'
+                      }`}
                   >
                     <Icon
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        isElectric && isSelected ? 'text-amber-300' : ''
-                      }`}
+                      className={`w-3.5 h-3.5 shrink-0 ${isElectric && isSelected ? 'text-amber-300' : ''
+                        }`}
                       aria-hidden="true"
                     />
                     <span>{label}</span>
@@ -1350,13 +1391,12 @@ export default function App() {
                   });
                 }}
                 title="Open Electric Guitar Pedalboard (Distortion, Reverb, Delay)"
-                className={`glass-panel flex items-center gap-2 px-3 py-2 border shadow-xl text-[11px] font-bold tracking-wide transition-all duration-200 ${
-                  showEffects
-                    ? 'border-purple-400/75 bg-purple-600/35 text-white shadow-[0_0_16px_rgba(168,85,247,0.4)]'
-                    : theme === 'light'
-                      ? 'border-purple-500/35 bg-white/85 text-purple-900 hover:bg-purple-50'
-                      : 'border-purple-400/35 bg-black/65 text-purple-200 hover:border-purple-400/65 hover:text-white'
-                }`}
+                className={`glass-panel flex items-center gap-2 px-3 py-2 border shadow-xl text-[11px] font-bold tracking-wide transition-all duration-200 ${showEffects
+                  ? 'border-purple-400/75 bg-purple-600/35 text-white shadow-[0_0_16px_rgba(168,85,247,0.4)]'
+                  : theme === 'light'
+                    ? 'border-purple-500/35 bg-white/85 text-purple-900 hover:bg-purple-50'
+                    : 'border-purple-400/35 bg-black/65 text-purple-200 hover:border-purple-400/65 hover:text-white'
+                  }`}
               >
                 <span>Pedals</span>
                 <span className="flex items-center gap-1" aria-hidden="true">
@@ -1365,11 +1405,10 @@ export default function App() {
                     return (
                       <span
                         key={fxId}
-                        className={`w-1.5 h-1.5 rounded-full transition-all ${
-                          isOn
-                            ? 'bg-emerald-400 shadow-[0_0_6px_#4ADE80]'
-                            : 'bg-zinc-600'
-                        }`}
+                        className={`w-1.5 h-1.5 rounded-full transition-all ${isOn
+                          ? 'bg-emerald-400 shadow-[0_0_6px_#4ADE80]'
+                          : 'bg-zinc-600'
+                          }`}
                       />
                     );
                   })}
@@ -1409,36 +1448,36 @@ export default function App() {
           </div>
           <div data-tour="quick-settings">
             <QuickActions
-            isCameraOn={isCameraOn}
-            onCameraToggle={toggleCamera}
-            onCalibrate={() => setShowCalibrator(true)}
-            debugMode={debugMode}
-            onDebugToggle={() => setDebugMode((prev) => !prev)}
-            telemetryVisible={showTelemetry}
-            onTelemetryToggle={() => setShowTelemetry((prev) => !prev)}
-            autoChordEnabled={autoChordEnabled}
-            onAutoChordToggle={() => setAutoChordEnabled((prev) => !prev)}
-            anchorMode={anchorMode}
-            onAnchorModeToggle={() => setAnchorMode((prev) => (prev === 'dynamic' ? 'fixed' : 'dynamic'))}
-            theme={theme}
-            onThemeToggle={handleToggleTheme}
-            colorBlindMode={colorBlindMode}
-            onColorBlindCycle={handleCycleColorBlindMode}
-            lowVisionMode={lowVisionMode}
-            onLowVisionToggle={handleToggleLowVision}
-            onGuideClick={() => setShowGuide(true)}
-            onHomeClick={handleReturnHome}
-            onSettingsClick={() => setShowSettings(true)}
-            skillLevel={skillLevel}
-            onSkillCheckClick={() => {
-              setSkillOnboardingMode('question');
-              setShowSkillOnboarding(true);
-            }}
-            onChordBasicsClick={() => {
-              setSkillOnboardingMode('chord-basics');
-              setShowSkillOnboarding(true);
-            }}
-          />
+              isCameraOn={isCameraOn}
+              onCameraToggle={toggleCamera}
+              onCalibrate={() => setShowCalibrator(true)}
+              debugMode={debugMode}
+              onDebugToggle={() => setDebugMode((prev) => !prev)}
+              telemetryVisible={showTelemetry}
+              onTelemetryToggle={() => setShowTelemetry((prev) => !prev)}
+              autoChordEnabled={autoChordEnabled}
+              onAutoChordToggle={() => setAutoChordEnabled((prev) => !prev)}
+              anchorMode={anchorMode}
+              onAnchorModeToggle={() => setAnchorMode((prev) => (prev === 'dynamic' ? 'fixed' : 'dynamic'))}
+              theme={theme}
+              onThemeToggle={handleToggleTheme}
+              colorBlindMode={colorBlindMode}
+              onColorBlindCycle={handleCycleColorBlindMode}
+              lowVisionMode={lowVisionMode}
+              onLowVisionToggle={handleToggleLowVision}
+              onGuideClick={() => setShowGuide(true)}
+              onHomeClick={handleReturnHome}
+              onSettingsClick={() => setShowSettings(true)}
+              skillLevel={skillLevel}
+              onSkillCheckClick={() => {
+                setSkillOnboardingMode('question');
+                setShowSkillOnboarding(true);
+              }}
+              onChordBasicsClick={() => {
+                setSkillOnboardingMode('chord-basics');
+                setShowSkillOnboarding(true);
+              }}
+            />
           </div>
         </div>
       </header>
@@ -1446,76 +1485,76 @@ export default function App() {
       {/* 3. Bottom Row: Responsive Contextual Instruction, Transport Controls, Feedback & Chord Diagram */}
       {!isInteractiveAssessmentView && (
         <footer className="absolute bottom-2 sm:bottom-3 inset-x-2 sm:inset-x-4 flex flex-col md:flex-row items-center md:items-end justify-end md:justify-between gap-2 z-30 pointer-events-none">
-        {/* Bottom Left: Instruction Card (desktop lg+ to keep camera clear on phone/tablet; hidden in Low Vision Zen HUD) */}
-        {!lowVisionMode && (
-          <div className="hidden lg:block pointer-events-auto">
-            <InstructionCard
-              chord={activeChord}
-              instruction={
-                activeLesson?.sequence?.[
-                  Math.floor(currentBeat / 4) % (activeLesson?.sequence?.length || 1)
-                ]?.instruction
-              }
-              type="tip"
+          {/* Bottom Left: Instruction Card (desktop lg+ to keep camera clear on phone/tablet; hidden in Low Vision Zen HUD) */}
+          {!lowVisionMode && (
+            <div className="hidden lg:block pointer-events-auto">
+              <InstructionCard
+                chord={activeChord}
+                instruction={
+                  activeLesson?.sequence?.[
+                    Math.floor(currentBeat / 4) % (activeLesson?.sequence?.length || 1)
+                  ]?.instruction
+                }
+                type="tip"
+              />
+            </div>
+          )}
+
+          {/* Mobile/Tablet Floating Feedback Pill directly above TransportControls */}
+          <div className="md:hidden pointer-events-auto">
+            <FeedbackBadge
+              lastStrum={lastStrumFeedback}
+              targetChord={activeChord}
+              isCorrect={lastStrumFeedback?.isCorrect ?? true}
+              streak={streak}
+              colorBlindMode={colorBlindMode}
+              theme={theme}
             />
           </div>
-        )}
 
-        {/* Mobile/Tablet Floating Feedback Pill directly above TransportControls */}
-        <div className="md:hidden pointer-events-auto">
-          <FeedbackBadge
-            lastStrum={lastStrumFeedback}
-            targetChord={activeChord}
-            isCorrect={lastStrumFeedback?.isCorrect ?? true}
-            streak={streak}
-            colorBlindMode={colorBlindMode}
-            theme={theme}
-          />
-        </div>
+          {/* Bottom Center: Transport Drill Controls with prominent Strum Button */}
+          <div
+            id="main-transport-controls"
+            tabIndex={-1}
+            data-tour="transport-controls"
+            className="pointer-events-auto max-w-full"
+          >
+            <TransportControls
+              isPlaying={isPlaying}
+              onPlay={() => setIsPlaying(true)}
+              onPause={() => setIsPlaying(false)}
+              onPrevious={() => {
+                const idx = chords.findIndex((c) => c.id === activeChordId);
+                handleSelectChord(chords[(idx - 1 + chords.length) % chords.length].id);
+              }}
+              onNext={() => {
+                const idx = chords.findIndex((c) => c.id === activeChordId);
+                handleSelectChord(chords[(idx + 1) % chords.length].id);
+              }}
+              onReset={() => setCurrentBeat(0)}
+              onStrum={handleDirectStrum}
+              currentBeat={currentBeat}
+              totalBeats={Math.max(4, (activeLesson?.sequence?.length || 4) * 4)}
+              bpm={bpm}
+              onBpmChange={setBpm}
+              metronomeEnabled={metronomeEnabled}
+              onMetronomeToggle={() => setMetronomeEnabled((prev) => !prev)}
+              lowVisionMode={lowVisionMode}
+            />
+          </div>
 
-        {/* Bottom Center: Transport Drill Controls with prominent Strum Button */}
-        <div
-          id="main-transport-controls"
-          tabIndex={-1}
-          data-tour="transport-controls"
-          className="pointer-events-auto max-w-full"
-        >
-          <TransportControls
-            isPlaying={isPlaying}
-            onPlay={() => setIsPlaying(true)}
-            onPause={() => setIsPlaying(false)}
-            onPrevious={() => {
-              const idx = chords.findIndex((c) => c.id === activeChordId);
-              handleSelectChord(chords[(idx - 1 + chords.length) % chords.length].id);
-            }}
-            onNext={() => {
-              const idx = chords.findIndex((c) => c.id === activeChordId);
-              handleSelectChord(chords[(idx + 1) % chords.length].id);
-            }}
-            onReset={() => setCurrentBeat(0)}
-            onStrum={handleDirectStrum}
-            currentBeat={currentBeat}
-            totalBeats={Math.max(4, (activeLesson?.sequence?.length || 4) * 4)}
-            bpm={bpm}
-            onBpmChange={setBpm}
-            metronomeEnabled={metronomeEnabled}
-            onMetronomeToggle={() => setMetronomeEnabled((prev) => !prev)}
-            lowVisionMode={lowVisionMode}
-          />
-        </div>
-
-        {/* Bottom Right (Tablet/Desktop md+): Real-time Feedback & SVG Chord Diagram */}
-        <div data-tour="chord-diagram" className="hidden md:flex pointer-events-auto flex-col items-end gap-2">
-          <FeedbackBadge
-            lastStrum={lastStrumFeedback}
-            targetChord={activeChord}
-            isCorrect={lastStrumFeedback?.isCorrect ?? true}
-            streak={streak}
-            colorBlindMode={colorBlindMode}
-            theme={theme}
-          />
-          <ChordDiagram chord={activeChord} size="sm" colorBlindMode={colorBlindMode} theme={theme} />
-        </div>
+          {/* Bottom Right (Tablet/Desktop md+): Real-time Feedback & SVG Chord Diagram */}
+          <div data-tour="chord-diagram" className="hidden md:flex pointer-events-auto flex-col items-end gap-2">
+            <FeedbackBadge
+              lastStrum={lastStrumFeedback}
+              targetChord={activeChord}
+              isCorrect={lastStrumFeedback?.isCorrect ?? true}
+              streak={streak}
+              colorBlindMode={colorBlindMode}
+              theme={theme}
+            />
+            <ChordDiagram chord={activeChord} size="sm" colorBlindMode={colorBlindMode} theme={theme} />
+          </div>
         </footer>
       )}
 
