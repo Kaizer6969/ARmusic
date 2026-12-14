@@ -1,0 +1,95 @@
+/* ── Mobile Web & PWA Ergonomics (Scoped to Mobile & Simulator) ── */
+
+/* Default Purple & Black Studio Accent */
+:root,
+[data-cb-mode="standard"] {
+  --color-accent-rgb: 139 92 246;
+  --color-accent-dark-rgb: 91 33 182;
+  --color-on-accent: #ffffff;
+}
+
+/* Remove 300ms tap delay / double-tap zoom and harsh mobile tap flash */
+button,
+a,
+[role="button"],
+input,
+select {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Smooth momentum scrolling & hidden scrollbars for horizontal chord carousels */
+.no-scrollbar {
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Active AR Simulator Mobile Protections */
+[data-mobile-simulator="true"],
+[data-mobile-simulator="true"] body {
+  overscroll-behavior: none;
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Prevent browser pull-to-refresh or pinch/scroll while swiping AR guitar strings */
+[data-mobile-simulator="true"] .z-0 > div {
+  touch-action: none;
+}
+
+/* Safe-area insets for notched phones / iOS Dynamic Island / gesture bars */
+@supports (padding: env(safe-area-inset-top)) {
+  [data-mobile-simulator="true"] header > div:last-child {
+    top: max(0.625rem, env(safe-area-inset-top));
+    right: max(0.5rem, env(safe-area-inset-right));
+  }
+
+  [data-mobile-simulator="true"] footer {
+    bottom: max(0.5rem, env(safe-area-inset-bottom));
+    left: max(0.5rem, env(safe-area-inset-left));
+    right: max(0.5rem, env(safe-area-inset-right));
+  }
+
+  @media (min-width: 768px) {
+    [data-mobile-simulator="true"] header > div:first-child {
+      top: max(0.75rem, env(safe-area-inset-top));
+    }
+  }
+}
+
+/* High-contrast ChordDiagram card & OPEN/BARRE badge inside AR Simulator */
+[data-mobile-simulator="true"] footer .glass-panel:has(svg) {
+  background-color: rgba(8, 10, 16, 0.88);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+[data-mobile-simulator="true"] footer .glass-panel:has(svg) span.uppercase.font-mono {
+  background-color: rgb(var(--color-accent-rgb));
+  color: var(--color-on-accent, #ffffff);
+  border-color: transparent;
+  font-weight: 700;
+  padding: 0.15rem 0.45rem;
+}
+
+/* Compact vertical HUD on short phone screens in Landscape (e.g. 360px-450px tall) */
+@media (pointer: coarse) and (max-height: 480px) and (orientation: landscape) {
+  [data-mobile-simulator="true"] header > div:first-child > div {
+    padding-top: 0.25rem;
+    padding-bottom: 0.25rem;
+  }
+
+  [data-mobile-simulator="true"] header > div:first-child .overflow-x-auto button {
+    height: 2.4rem;
+    width: 2.75rem;
+  }
+
+  [data-mobile-simulator="true"] footer {
+    bottom: max(0.35rem, env(safe-area-inset-bottom));
+  }
+}
